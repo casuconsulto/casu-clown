@@ -1,15 +1,17 @@
 # gigglebitch discord bot
 
 the discord front end for gigglebitch. the bot holds no engine and
-no presets and reads no engine files: it takes an image + a preset
-(or dsl), posts it to the gigglebitch api, and hands the png back.
-all rendering, presets, palettes and the library live in the api.
+no presets and reads no engine files — it is a waiter, not a kitchen:
+it takes an image + a preset (or dsl), posts it to the gigglebitch api,
+and hands the png back. all rendering, presets, palettes and the
+library live in the api.
 
 ## commands
 
 - `/glitch` — glitch an image: exactly one of `image` / `image_id`,
   exactly one of `preset` / `dsl`. ephemeral by default — nothing
   is stored unless you give an `id:`, a `slug:`, or `save:true`.
+  the glitch happens, then politely evaporates.
 - `/dsl [query]` — the cheat sheet: no query fetches the full sheet
   from the api (`GET /dsl/cheat-sheet`) and sends it as a file,
   falling back to the vendored `DSL-CHEAT-SHEET.md` when the api is
@@ -25,13 +27,15 @@ all rendering, presets, palettes and the library live in the api.
   a character string darkest to brightest, 2–64 chars, with an
   optional `default_mode` (ramp, density, second, bag). palette
   resolution is user > server > global (the 16 shipped palettes,
-  which can never be overwritten or deleted).
+  which can never be overwritten or deleted — the founding fathers
+  of the character ramp).
 - `/library add | list | show | delete | share | unshare` — your
   per-user image library; `add` stores an image directly, no render.
 
 the 20 blends are the fade types: the blend name is the fade type,
 the opacity after it is the fade amount, default `normal 1.0`.
-`blend` is the preferred word, `fade` means the same thing.
+`blend` is the preferred word, `fade` means the same thing. two names,
+one knob, zero arguments worth having.
 
 ## where the answers come from
 
@@ -43,7 +47,8 @@ the opacity after it is the fade amount, default `normal 1.0`.
 - the full cheat sheet: the api (`GET /dsl/cheat-sheet`);
   `DSL-CHEAT-SHEET.md` vendored here is the offline fallback.
 - `primitives.json` vendored here is only the offline copy the
-  tests answer from — the bot itself always asks the api.
+  tests answer from — the bot itself always asks the api. the vendored
+  copies are the emergency rations, not the diet.
 
 ## run
 
@@ -61,7 +66,8 @@ config, all from the environment, nothing hardcoded:
 - `GIGGLE_API_TOKEN` — optional bearer token for the api, if the
   api has one set.
 - `DISCORD_GUILD_ID` — optional: sync commands to one guild
-  instantly while testing (global sync can take up to an hour).
+  instantly while testing (global sync can take up to an hour,
+  because discord's clock is decorative).
 
 ## test
 
