@@ -106,7 +106,8 @@ spec: `TCP-MIRROR-SPEC.md`. phase 2 verbs, slash `/mu …` + keyword
 encode/decode/stats (exact `Fraction`, dec 13 truncation fix),
 excuse/success + `.add` + `good bot`/`bad bot`, barf, helo,
 fortune/cowsay/toilet (pure-python figlet, 403 fonts deployed
-beside the store, ansi-fence palettes), art play/search/info/
+beside the store, banners rendered png by default through the
+same pipeline/cache as ansi art, format:code for ansi fence), art play/search/info/
 capture (56,443-piece seed archive, png render + cache by default),
 score read, url rand, help/plug/status, ignore/unignore, github.
 
@@ -117,5 +118,11 @@ only seed rows. store/art/fonts live in `clown-state/` on ec2
 training writes aggregates only. notice + opt-out: see #rules in
 the server, `mu ignore me` stops training on your public messages.
 
+one command table (`clown/command_table.py`) drives both surfaces:
+keyword `:verb` and slash `/mu verb` named params with tab
+completion (art names, fonts, filters, verbs), shared parser,
+help generated for both. tacitus operator verbs are declared in
+the same table shape for phase 5.
+
 tests: `python3 test_clown_core.py`, `test_clown_unixfun.py`,
-`test_clown_art.py`, `test_clown_dispatch.py`.
+`test_clown_art.py`, `test_clown_dispatch.py`, `test_clown_table.py`.

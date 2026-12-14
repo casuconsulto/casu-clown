@@ -1,4 +1,9 @@
-"""mu clown verb dispatch: registry, gates, cooldowns, semantics.
+"""mu clown verb dispatch: gates, cooldowns, semantics.
+
+verbs are declared once in clown/command_table.py; keyword (:verb)
+and slash (/mu) are dual surfaces over that one table, sharing the
+parser and help (oz, dec 14 2026 ~14:25 cst). handlers take typed
+params, never raw surface syntax.
 
 pure python, no discord import — bot.py adapts interactions/messages
 to Ctx and sends Reply back. phase 2 scope per TCP-MIRROR-SPEC §8.1
@@ -15,7 +20,6 @@ tacitus operator mirror phase 5. training itself is implemented
 import difflib
 import random
 import re
-import shlex
 import time
 from dataclasses import dataclass, field
 
@@ -25,6 +29,7 @@ from . import chainsaw as chainsaw_mod
 from . import flavor as flavor_mod
 from . import markov as markov_mod
 from . import toilet as toilet_mod
+from . import command_table
 from . import unixfun
 
 MEMBER_ROLES = {"member", "artist", "mod", "admin"}
@@ -73,100 +78,9 @@ class Reply:
     ephemeral: bool = False
 
 
-@dataclass
-class Verb:
-    name: str
-    usage: str
-    desc: str
-    gate: str = "anyone"  # anyone | member | mod
-    cooldown_user: float = 5
-    cooldown_channel: float = 0
-
-
-VERBS = {v.name: v for v in [
-    Verb("markov", ":markov [length] [seed]",
-         "generate from the chain (seeded from tcpbot, labeled)", "anyone", 10, 5),
-    Verb("markov.stats", ":markov.stats", "chain size, seed-vs-discord split",
-         "anyone", 30),
-    Verb("chainsaw", ":chainsaw <url>", "fetch a url and train the chain on it",
-         "member", 300, 120),
-    Verb("arith", ":arith <num>", "decode a number in [0,1) via the lexicon",
-         "anyone", 5),
-    Verb("arith.encode", ":arith.encode <text>", "encode text to a number",
-         "anyone", 5),
-    Verb("arith.stats", ":arith.stats", "lexicon size + source split",
-         "anyone", 30),
-    Verb("arith.clear", ":arith.clear", "clear this channel's discord lexicon (mod)",
-         "mod", 0),
-    Verb("excuse", ":excuse", "a random excuse", "anyone", 5),
-    Verb("success", ":success", "a random success phrase", "anyone", 5),
-    Verb("excuse.add", ":excuse.add <text>", "add an excuse", "member", 30),
-    Verb("success.add", ":success.add <text>", "add a success phrase",
-         "member", 30),
-    Verb("barf", ":barf [user]", "barfs on user (default: you)", "anyone", 10),
-    Verb("helo", ":helo", "say helo", "anyone", 0, 30),
-    Verb("fortune", ":fortune", "a short fortune", "anyone", 15),
-    Verb("cowsay", ":cowsay <text>", "the cow says it", "anyone", 15),
-    Verb("toilet", ":toilet [-f font|-r] [-F filter]... <text>",
-         "figlet banner, ansi colors", "anyone", 30, 15),
-    Verb("toilet.fonts", ":toilet.fonts [search]", "list/search fonts",
-         "anyone", 30),
-    Verb("toilet.filters", ":toilet.filters", "list filters + palettes",
-         "anyone", 30),
-    Verb("art", ":art [name] [format:png|code]", "play ansi art (png default)",
-         "anyone", 30, 20),
-    Verb("art.search", ":art.search <query>", "search art names", "anyone", 15),
-    Verb("art.info", ":art.info <name>", "art provenance", "anyone", 15),
-    Verb("art.mine", ":art.mine", "art you captured", "anyone", 15),
-    Verb("art.user", ":art.user [nick]", "art captured by someone", "anyone", 15),
-    Verb("art.listen", ":art.listen <name>", "start capturing your paste as art",
-         "member", 5),
-    Verb("art.done", ":art.done", "finish + save the capture", "member", 5),
-    Verb("art.cancel", ":art.cancel", "discard the capture", "member", 5),
-    Verb("art.status", ":art.status", "capture session state", "anyone", 5),
-    Verb("score", ":score <user>", "karma total (voting lands phase 3)",
-         "anyone", 10),
-    Verb("url", ":url", "a random recorded url", "anyone", 15),
-    Verb("help", ":help [verb]", "this list, or one verb", "anyone", 15),
-    Verb("plug", ":plug", "mu's clown modules + state", "anyone", 15),
-    Verb("status", "mu status", "corpus split, gate, opt-out state",
-         "anyone", 30),
-    Verb("ignore", "mu ignore me", "stop training on your public messages",
-         "anyone", 60),
-    Verb("unignore", "mu unignore me", "resume training on your messages",
-         "anyone", 60),
-    Verb("github", ":github", "tcpbot + casu repos", "anyone", 0, 60),
-]}
-
-ALIASES = {
-    "markov.chainsaw": "chainsaw",
-    "add-excuse": "excuse.add",
-    "add-success": "success.add",
-    "unix": "fortune",
-    "unix.fortune": "fortune",
-    "fortunes": "fortune",
-    "unix.cowsay": "cowsay",
-    "figlet": "toilet",
-    "unix.figlet": "toilet",
-    "unix.toilet": "toilet",
-    "unix.toilet.fonts": "toilet.fonts",
-    "unix.toilet.filters": "toilet.filters",
-    "toilet.random": "toilet",  # handled: -r injected in parse
-    "unix.toilet.random": "toilet",
-    "art.play": "art",
-    "art.random": "art",
-    "art.list": "art.search",
-    "art.query": "art.search",
-    "art.capture": "art.listen",
-    "art.abort": "art.cancel",
-    "art.author": "art.user",
-    "url.rand": "url",
-    "commands": "help",
-    "bot.github": "github",
-    "arith.global": "arith",
-    "arith.global.encode": "arith.encode",
-    "arith.global.stats": "arith.stats",
-}
+# one command table (clown/command_table.py) drives keyword + slash
+VERBS = command_table.BY_NAME
+ALIASES = command_table.ALIASES
 
 
 def is_public_channel(*, channel_type, parent_name, everyone_can_view,
@@ -207,6 +121,31 @@ class Engine:
         self.markov = markov_mod.Markov(store, rng=self.rng)
         self.capture_sessions = {}  # user_id -> {name, channel_id, lines, started}
         self._arith_clear_pending = {}  # user_id -> (scope, expires)
+
+    def autocomplete(self, source, query):
+        """slash tab-completion sources declared in the command
+        table: art names, toilet fonts, filters/palettes, verbs.
+        model is declared for phase 4/5 and completes empty until
+        a model catalog is wired."""
+        query = (query or "").lower()
+        if source == "art":
+            names = []
+            if self.art_db:
+                names += self.art_db.names()
+            names += [c["name"] for c in self.store.art_capture_names()]
+        elif source == "font":
+            names = ["random"] + self.toilet.available_fonts()
+        elif source == "filter":
+            names = toilet_mod.available_filters()
+        elif source == "verb":
+            names = sorted(list(VERBS) + list(ALIASES))
+        else:
+            return []
+        matched = [n for n in names if query in n.lower()]
+        # prefix matches first, then substring; discord caps at 25
+        matched.sort(key=lambda n: (not n.lower().startswith(query),
+                                    n.lower()))
+        return matched[:25]
 
     # -- gates -------------------------------------------------------
     def guild_allowed(self, guild_id):
@@ -291,7 +230,8 @@ class Engine:
         return Reply(f"unknown verb `:{verb}` — `:help` lists them")
 
     # -- verb runner --------------------------------------------------
-    def run_verb(self, ctx, verb, args, force_global=False):
+    def run_verb(self, ctx, verb, args='', force_global=False,
+                 params=None):
         spec = VERBS[verb]
         if spec.gate == "member" and not ctx.is_member:
             return Reply(f"{ctx.user_name}: that verb needs the member "
@@ -311,25 +251,24 @@ class Engine:
             if left > 0:
                 return Reply(f"cooldown in this channel — {left:.0f}s.",
                              ephemeral=True)
+        if params is None:
+            try:
+                params = command_table.parse_keyword(spec, args or "")
+            except command_table.ParseError as exc:
+                return Reply(f"{ctx.user_name}: {exc}", ephemeral=True)
+        else:
+            params = command_table.normalize_slash_params(spec, params)
         handler = getattr(self, "_verb_" + verb.replace(".", "_"))
         self.store.log_event("verb", f"{verb} u={ctx.user_id} "
                                      f"c={ctx.channel_id}")
         if verb in ("arith", "arith.encode"):
-            return handler(ctx, (args or "").strip(),
-                           force_global=force_global)
-        return handler(ctx, (args or "").strip())
+            return handler(ctx, params, force_global=force_global)
+        return handler(ctx, params)
 
     # -- markov / chainsaw -------------------------------------------
-    def _verb_markov(self, ctx, args):
-        length = None
-        seed = None
-        if args:
-            parts = args.split(None, 1)
-            if parts[0].isdigit():
-                length = int(parts[0])
-                seed = parts[1] if len(parts) > 1 else None
-            else:
-                seed = args
+    def _verb_markov(self, ctx, params):
+        length = params.get("length")
+        seed = params.get("seed")
         text, err = self.markov.generate(length=length, seed=seed)
         if err == "empty":
             return Reply("markov database is empty! talk to me first or "
@@ -340,7 +279,7 @@ class Engine:
                          "too smole)")
         return Reply(text[:1900])
 
-    def _verb_markov_stats(self, ctx, _args):
+    def _verb_markov_stats(self, ctx, _params):
         stats = self.store.markov_stats()
         lines = [f"markov: {stats['heads']} heads, {stats['tails']} tails"]
         for source, row in stats["by_source"].items():
@@ -355,8 +294,9 @@ class Engine:
                                              discord["first_trained_at"])))
         return Reply("\n".join(lines))
 
-    def _verb_chainsaw(self, ctx, args):
-        url = args.split()[0] if args.split() else ""
+    def _verb_chainsaw(self, ctx, params):
+        url = (params.get("url") or "").split()[0] \
+            if (params.get("url") or "").split() else ""
         if not url:
             return Reply(f"{ctx.user_name}: usage: :chainsaw <url>")
         try:
@@ -393,8 +333,9 @@ class Engine:
                 return global_model, True
         return model, False
 
-    def _verb_arith(self, ctx, args, force_global=False):
-        num = args.split()[0] if args.split() else ""
+    def _verb_arith(self, ctx, params, force_global=False):
+        raw = params.get("number") or ""
+        num = raw.split()[0] if raw.split() else ""
         value = arith_mod.parse_unit_number(num)
         if value is None:
             return Reply(f"{ctx.user_name}: give a number in [0.0, 1.0), "
@@ -408,8 +349,8 @@ class Engine:
         return Reply(f"{ctx.user_name}: {text!r}{label} "
                      f"(x={arith_mod.display_unit_number(num)})")
 
-    def _verb_arith_encode(self, ctx, args, force_global=False):
-        tokens = arith_mod.normalize(args)
+    def _verb_arith_encode(self, ctx, params, force_global=False):
+        tokens = arith_mod.normalize(params.get("text") or "")
         if not tokens:
             return Reply(f"{ctx.user_name}: nothing alphanumeric/space "
                          "to encode")
@@ -428,7 +369,7 @@ class Engine:
         label = " [global]" if used_global else ""
         return Reply(f"{ctx.user_name}: {encoded}{label}")
 
-    def _verb_arith_stats(self, ctx, _args):
+    def _verb_arith_stats(self, ctx, _params):
         scope = self._arith_scope(ctx, "")
         stats = self.store.arith_stats(scope)
         local, glob, seed = stats["local"], stats["global"], stats["seed_global"]
@@ -442,11 +383,11 @@ class Engine:
             f"| seed: messages={seed['messages']}, "
             f"transitions={seed['transitions']}\n  source split: {split}")
 
-    def _verb_arith_clear(self, ctx, args):
+    def _verb_arith_clear(self, ctx, params):
         scope = self._arith_scope(ctx, "")
         now = time.time()
         pending = self._arith_clear_pending.get(ctx.user_id)
-        if args.lower() == "confirm" and pending and pending[0] == scope \
+        if params.get("confirm") == "confirm" and pending and pending[0] == scope \
                 and pending[1] > now:
             del self._arith_clear_pending[ctx.user_id]
             cleared = self.store.arith_clear_discord(scope)
@@ -459,10 +400,10 @@ class Engine:
                      "60s to do it.")
 
     # -- flavor --------------------------------------------------------
-    def _verb_excuse(self, ctx, _args):
+    def _verb_excuse(self, ctx, _params):
         return Reply(f"{ctx.user_name}: {self._excuse(ctx, ':excuse')}")
 
-    def _verb_success(self, ctx, _args):
+    def _verb_success(self, ctx, _params):
         return Reply(f"{ctx.user_name}: {self._success(ctx, ':success')}")
 
     def _flavor_add(self, ctx, kind, text):
@@ -481,39 +422,48 @@ class Engine:
                      f"{self._excuse(ctx, f':{kind}.add')} "
                      "(already in the db)")
 
-    def _verb_excuse_add(self, ctx, args):
-        return self._flavor_add(ctx, "excuse", args)
+    def _verb_excuse_add(self, ctx, params):
+        return self._flavor_add(ctx, "excuse", params.get("text") or "")
 
-    def _verb_success_add(self, ctx, args):
-        return self._flavor_add(ctx, "success", args)
+    def _verb_success_add(self, ctx, params):
+        return self._flavor_add(ctx, "success", params.get("text") or "")
 
     # -- small verbs ---------------------------------------------------
-    def _verb_barf(self, ctx, args):
-        target = args.strip() or ctx.user_name
+    def _verb_barf(self, ctx, params):
+        user = params.get("user")
+        target = (user.get("name") if isinstance(user, dict)
+                  else (user or "").strip()) or ctx.user_name
         target = re.sub(r"<@!?(\d+)>", r"@\1", target)
         return Reply(f"*barfs on {target}*")
 
-    def _verb_helo(self, ctx, _args):
+    def _verb_helo(self, ctx, _params):
         return Reply(f"helo {ctx.user_name}")
 
-    def _verb_github(self, ctx, _args):
+    def _verb_github(self, ctx, _params):
         return Reply(GITHUB_LINE)
 
-    def _verb_fortune(self, ctx, _args):
+    def _verb_fortune(self, ctx, _params):
         text = unixfun.fortune(rng=self.rng)
         if text is None:
             return Reply(f"{ctx.user_name}: {self._excuse(ctx, ':fortune')}")
         return Reply(text)
 
-    def _verb_cowsay(self, ctx, args):
+    def _verb_cowsay(self, ctx, params):
+        args = params.get("text") or ""
         if not args:
             return Reply(f"{ctx.user_name}: usage: :cowsay <text>")
         if len(args) > 200:
             return Reply(f"{ctx.user_name}: 200 characters max for the cow.")
         return Reply("```\n" + unixfun.cowsay(args) + "\n```")
 
-    def _verb_score(self, ctx, args):
+    def _verb_score(self, ctx, params):
         target_id, target_name = ctx.user_id, ctx.user_name
+        user = params.get("user")
+        if isinstance(user, dict):
+            target_id, target_name = user["id"], user["name"]
+            args = ""
+        else:
+            args = (user or "").strip()
         if args:
             mention = re.fullmatch(r"<@!?(\d+)>", args.strip())
             if mention:
@@ -531,7 +481,7 @@ class Engine:
         return Reply(f"{target_name}: score {result['score']} "
                      f"({result['voters']} voter(s); voting lands phase 3)")
 
-    def _verb_url(self, ctx, _args):
+    def _verb_url(self, ctx, _params):
         row = self.store.url_random(rng=self.rng)
         if row is None:
             return Reply(f"{ctx.user_name}: {self._excuse(ctx, ':url')} "
@@ -539,82 +489,80 @@ class Engine:
         return Reply(f"{row['url']} (seen in <#{row['channel_id']}>, "
                      f"{row['seen_count']}x)")
 
-    def _verb_ignore(self, ctx, _args):
+    def _verb_ignore(self, ctx, _params):
         self.store.set_opt_out(ctx.user_id, True)
         return Reply(f"{ctx.user_name}: noted — your public messages "
                      "won't train mu from now on. counts already folded "
                      "in can't be unmixed. `mu unignore me` reverses it.",
                      ephemeral=True)
 
-    def _verb_unignore(self, ctx, _args):
+    def _verb_unignore(self, ctx, _params):
         self.store.set_opt_out(ctx.user_id, False)
         return Reply(f"{ctx.user_name}: noted — your public messages "
                      "train mu again.", ephemeral=True)
 
     # -- toilet ---------------------------------------------------------
-    def _verb_toilet(self, ctx, args):
-        if not args:
+    def _verb_toilet(self, ctx, params):
+        text = (params.get("text") or "").strip()
+        font = params.get("font")
+        filters = list(params.get("filter") or [])
+        fmt = params.get("format") or "png"
+        if not text:
             return Reply(f"{ctx.user_name}: usage: :toilet [-f font|-r] "
                          "[-F filter]... <text> (:toilet.filters lists "
                          "filters/palettes)")
-        try:
-            tokens = shlex.split(args)
-        except ValueError:
-            tokens = args.split()
-        font = None
-        random_font = False
-        filters = []
-        text_parts = []
-        i = 0
-        while i < len(tokens):
-            tok = tokens[i]
-            if tok in ("-f", "--font") and i + 1 < len(tokens):
-                i += 1
-                font = tokens[i]
-            elif tok in ("-r", "--random", "-rnd"):
-                random_font = True
-            elif tok in ("-F", "--filter") and i + 1 < len(tokens):
-                i += 1
-                filters.append(tokens[i])
-            elif tok.startswith("--") and toilet_mod.known_filter(tok[2:]):
-                filters.append(tok[2:])
-            else:
-                text_parts.append(tok)
-            i += 1
-        text = " ".join(text_parts)
-        if not text:
-            return Reply(f"{ctx.user_name}: please provide text to render "
-                         "(e.g. :toilet --rainbow Hello)")
         unknown = [f for f in filters if not toilet_mod.known_filter(f)]
         if unknown:
             return Reply(f"{ctx.user_name}: unknown filter(s): "
                          f"{', '.join(unknown)} (known: "
                          f"{', '.join(toilet_mod.available_filters())})")
-        is_random = random_font or (font or "").lower() in ("random", "rnd")
+        is_random = params.get("random") == "random" or \
+            (font or "").lower() in ("random", "rnd")
         if is_random:
             fonts = self.toilet.available_fonts()
             font = self.rng.choice(fonts) if fonts else "standard"
         if not filters and font is None:
             filters = ["rainbow"]
+        font = font or "standard"
         try:
-            rows = self.toilet.render(text, font_name=font or "standard",
+            rows = self.toilet.render(text, font_name=font,
                                       filters=filters, rng=self.rng)
         except ValueError as exc:
             return Reply(f"{ctx.user_name}: {exc}")
-        header = f"[font: {font}]\n" if is_random else ""
+        # crop blank edge rows for a tight banner
+        while rows and not art_mod.strip_codes(rows[0]).strip():
+            rows.pop(0)
+        while rows and not art_mod.strip_codes(rows[-1]).strip():
+            rows.pop()
         body = "\n".join(rows)
-        fenced = f"{header}```ansi\n{body}\n```"
-        if len(fenced) > 1900:
+        if fmt == "code":
+            header = f"[font: {font}]\n" if is_random else ""
+            fenced = f"{header}```ansi\n{body}\n```"
+            if len(fenced) > 1900:
+                return Reply(
+                    f"{ctx.user_name}: {self._excuse(ctx, ':toilet')} "
+                    f"(banner is {len(body)} chars, over the 1900 "
+                    "discord cap — try format:png or shorter text)")
+            return Reply(fenced)
+        # png by default (oz dec 14 14:24): same render pipeline +
+        # cache as ansi art, color filters preserved in the image
+        caption = f"toilet · font {font}"
+        if filters:
+            caption += " · filter " + ", ".join(filters)
+        try:
+            png, scaled = art_mod.render_png(body, cache_dir=self.cache_dir)
+        except ValueError as exc:
             return Reply(f"{ctx.user_name}: {self._excuse(ctx, ':toilet')} "
-                         f"(banner is {len(body)} chars, over the 1900 "
-                         "discord cap — try shorter text or a smaller font)")
-        return Reply(fenced)
+                         f"({exc}; try format:code or shorter text)")
+        if scaled:
+            caption += " · scaled down to fit"
+        return Reply(caption, file_bytes=png, file_name="toilet.png")
 
-    def _verb_toilet_fonts(self, ctx, args):
+    def _verb_toilet_fonts(self, ctx, params):
         fonts = self.toilet.available_fonts()
         if not fonts:
             return Reply(f"{ctx.user_name}: no toilet/figlet fonts found.")
-        query = args.strip()
+        query = (params.get("query") or "").strip()
         if query:
             match = re.match(r"^/(.+)/([iI])?$", query)
             if match:
@@ -645,7 +593,7 @@ class Engine:
             file_bytes="\n".join(fonts).encode(),
             file_name="toilet-fonts.txt")
 
-    def _verb_toilet_filters(self, ctx, _args):
+    def _verb_toilet_filters(self, ctx, _params):
         transforms = sorted(n for n, s in toilet_mod.FILTERS.items()
                             if s == "transform")
         decorate = sorted(n for n, s in toilet_mod.FILTERS.items()
@@ -667,14 +615,9 @@ class Engine:
             return self.art_db.get(name)
         return None
 
-    def _verb_art(self, ctx, args):
-        fmt = "png"
-        name = args.strip()
-        format_match = re.search(r"\bformat:(png|code)\b", name)
-        if format_match:
-            fmt = format_match.group(1)
-            name = (name[:format_match.start()]
-                    + name[format_match.end():]).strip()
+    def _verb_art(self, ctx, params):
+        fmt = params.get("format") or "png"
+        name = (params.get("name") or "").strip()
         hidden = self.store.art_hidden_names()
         if not name:
             candidates = []
@@ -719,7 +662,8 @@ class Engine:
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", piece["name"]) + ".png"
         return Reply(caption, file_bytes=png, file_name=safe_name)
 
-    def _verb_art_search(self, ctx, args):
+    def _verb_art_search(self, ctx, params):
+        args = params.get("query") or ""
         hidden = self.store.art_hidden_names()
         seed_names = self.art_db.search(args, hidden=hidden) \
             if self.art_db else []
@@ -739,8 +683,8 @@ class Engine:
                      file_bytes="\n".join(names).encode(),
                      file_name="art-names.txt")
 
-    def _verb_art_info(self, ctx, args):
-        name = args.strip()
+    def _verb_art_info(self, ctx, params):
+        name = (params.get("name") or "").strip()
         if not name:
             return Reply(f"{ctx.user_name}: usage: :art.info <name>")
         piece = self._art_piece(name)
@@ -766,12 +710,12 @@ class Engine:
             f"| saved: {saved} | length: {lines} | size: {size} | "
             f"sha: {hash_short} | source: tcpbot-seed")
 
-    def _verb_art_mine(self, ctx, _args):
+    def _verb_art_mine(self, ctx, _params):
         return self._art_user_list(ctx, ctx.user_name,
                                    author_id=ctx.user_id)
 
-    def _verb_art_user(self, ctx, args):
-        target = args.strip() or ctx.user_name
+    def _verb_art_user(self, ctx, params):
+        target = (params.get("nick") or "").strip() or ctx.user_name
         return self._art_user_list(ctx, target, author_name=target)
 
     def _art_user_list(self, ctx, target, author_id=None, author_name=None):
@@ -791,8 +735,8 @@ class Engine:
                      file_bytes="\n".join(items).encode(),
                      file_name="art-names.txt")
 
-    def _verb_art_listen(self, ctx, args):
-        name = args.strip().strip("()[]<>")
+    def _verb_art_listen(self, ctx, params):
+        name = (params.get("name") or "").strip().strip("()[]<>")
         if not name or len(name) > 100 or any(c.isspace() for c in name):
             return Reply(f"{ctx.user_name}: please specify a valid name "
                          "for the art file (e.g. :art.listen myart)")
@@ -829,7 +773,7 @@ class Engine:
         session["lines"].append(body)
         return True
 
-    def _verb_art_done(self, ctx, _args):
+    def _verb_art_done(self, ctx, _params):
         session = self.capture_sessions.pop(ctx.user_id, None)
         if not session:
             return Reply(f"{ctx.user_name}: you are not currently in an "
@@ -854,7 +798,7 @@ class Engine:
                      f"{len(content.encode())} bytes) with provenance "
                      f"author '{ctx.user_name}'! source: discord")
 
-    def _verb_art_cancel(self, ctx, _args):
+    def _verb_art_cancel(self, ctx, _params):
         session = self.capture_sessions.pop(ctx.user_id, None)
         if not session:
             return Reply(f"{ctx.user_name}: you have no active "
@@ -863,7 +807,7 @@ class Engine:
                      f"'{session['name']}' ({len(session['lines'])} "
                      "messages discarded).")
 
-    def _verb_art_status(self, ctx, _args):
+    def _verb_art_status(self, ctx, _params):
         session = self.capture_sessions.get(ctx.user_id)
         if not session:
             return Reply(f"{ctx.user_name}: no active :art.listen session.")
@@ -874,31 +818,24 @@ class Engine:
                      ":art.done to save.")
 
     # -- help / plug / status -------------------------------------------
-    def _verb_help(self, ctx, args):
-        query = args.strip().lower().lstrip(":")
+    def _verb_help(self, ctx, params):
+        query = (params.get("verb") or "").strip().lower().lstrip(":")
         if query:
-            canonical = ALIASES.get(query, query)
-            if canonical in VERBS:
-                verb = VERBS[canonical]
-                return Reply(f"`{verb.usage}` — {verb.desc} "
-                             f"(gate: {verb.gate})")
+            command = command_table.resolve(query)
+            if command:
+                return Reply(command_table.help_for(command))
             close = difflib.get_close_matches(
                 query, list(VERBS) + list(ALIASES), n=3, cutoff=0.5)
             hint = (" did you mean: " + ", ".join(f":{c}" for c in close)
                     if close else "")
             return Reply(f"{ctx.user_name}: no verb `:{query}`.{hint}")
-        lines = ["mu clown verbs (casuconsulto.click only; slash: /mu …):"]
-        for verb in VERBS.values():
-            lines.append(f"`{verb.usage}` — {verb.desc}")
-        lines.append("`good bot` / `bad bot` also work. "
-                     "`mu ignore me` opts out of training.")
-        text = "\n".join(lines)
+        text = "\n".join(command_table.help_lines())
         if len(text) > 1900:
             return Reply(text[:1900],
                          file_bytes=text.encode(), file_name="mu-help.txt")
         return Reply(text)
 
-    def _verb_plug(self, ctx, _args):
+    def _verb_plug(self, ctx, _params):
         markov_stats = self.store.markov_stats()
         art_count = self.art_db.count() if self.art_db else 0
         fonts = len(self.toilet.available_fonts())
@@ -933,5 +870,5 @@ class Engine:
         lines.append(f"  you: {'opted out of training' if self.store.is_opted_out(ctx.user_id) else 'training on your public messages (mu ignore me to opt out)'}")
         return "\n".join(lines)
 
-    def _verb_status(self, ctx, _args):
+    def _verb_status(self, ctx, _params):
         return Reply(self.status_text(ctx))

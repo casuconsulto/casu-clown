@@ -168,9 +168,14 @@ def test_ignore_unignore():
 def test_toilet_and_fortune_cowsay():
     engine = make_engine()
     reply = engine.handle_keyword(ctx(), ":toilet -f box hi")
+    # png by default (oz dec 14 14:24), same pipeline/cache as art
+    assert reply.file_bytes and reply.file_bytes[:4] == b"\x89PNG"
+    assert "font box" in reply.text
+    reply = engine.handle_keyword(ctx(user_id=2),
+                                  ":toilet -f box hi format:code")
     assert "```ansi" in reply.text
-    reply = engine.handle_keyword(ctx(user_id=2), ":toilet --bogus hi")
-    assert "```ansi" in reply.text or "unknown" in reply.text
+    reply = engine.handle_keyword(ctx(user_id=12), ":figlet -f box hi")
+    assert reply.file_bytes and reply.file_bytes[:4] == b"\x89PNG"
     reply = engine.handle_keyword(ctx(user_id=3), ":toilet -F bogus hi")
     assert "unknown filter" in reply.text
     reply = engine.handle_keyword(ctx(user_id=4), ":fortune")

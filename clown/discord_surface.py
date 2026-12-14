@@ -1,4 +1,6 @@
-"""discord adapter for the clown engine: /mu slash group + keyword
+"""discord adapter for the clown engine: /mu slash group generated
+from clown/command_table.py (one table, dual surface — keyword
+:verb and slash named params with tab completion) + keyword
 listener + training scope + phase-2 selftest proof hook.
 
 guild gate fail-closed (MU_CLOWN_GUILD_ID unset = clown off).
@@ -14,6 +16,7 @@ import time
 import discord
 from discord import app_commands
 
+from . import command_table
 from . import dispatch
 from .art import ArtDB
 from .store import Store
@@ -159,12 +162,27 @@ async def handle_message(message):
     return consumed
 
 
-# -- slash surface -----------------------------------------------------
+# -- slash surface (generated from the command table) -------------------
+# one declaration in clown/command_table.py -> keyword :verb AND
+# slash /mu verb with named, typed params, choices, and autocomplete
+# (art names, toilet fonts/filters, verbs; model/channel/role types
+# declared for phase 4/5 verbs). handlers receive the same params
+# dict either way.
 
 _HEAVY = {"chainsaw", "art", "toilet"}
 
+_TYPE_MAP = {
+    "str": str,
+    "int": int,
+    "user": discord.User,
+    "channel": discord.TextChannel,
+    "role": discord.Role,
+    "model": str,
+    "choice": str,
+}
 
-async def _run_slash(interaction, verb, args):
+
+async def _run_slash(interaction, verb, params):
     eng = engine()
     if eng is None or not eng.guild_allowed(interaction.guild_id):
         await interaction.response.send_message(
@@ -175,7 +193,8 @@ async def _run_slash(interaction, verb, args):
                            interaction.guild)
     if verb in _HEAVY:
         await interaction.response.defer()
-        reply = await asyncio.to_thread(eng.run_verb, ctx, verb, args)
+        reply = await asyncio.to_thread(
+            eng.run_verb, ctx, verb, params=params)
         kwargs = {"allowed_mentions": discord.AllowedMentions.none()}
         if reply.file_bytes:
             kwargs["file"] = discord.File(
@@ -187,7 +206,8 @@ async def _run_slash(interaction, verb, args):
     if verb == "status":
         reply = dispatch.Reply(eng.status_text(ctx, intent_ok=_intent_ok))
     else:
-        reply = await asyncio.to_thread(eng.run_verb, ctx, verb, args)
+        reply = await asyncio.to_thread(
+            eng.run_verb, ctx, verb, params=params)
     kwargs = {"ephemeral": reply.ephemeral,
               "allowed_mentions": discord.AllowedMentions.none()}
     if reply.file_bytes:
@@ -197,193 +217,102 @@ async def _run_slash(interaction, verb, args):
         content=(reply.text or "")[:2000], **kwargs)
 
 
+def _slash_value(value):
+    """discord objects -> plain params dict values."""
+    if isinstance(value, (discord.User, discord.Member)):
+        return {"id": value.id, "name": value.display_name}
+    if isinstance(value, discord.abc.GuildChannel):
+        return {"id": value.id, "name": value.name}
+    if isinstance(value, discord.Role):
+        return {"id": value.id, "name": value.name}
+    if isinstance(value, app_commands.Choice):
+        return value.value
+    return value
+
+
+def _make_slash_command(command):
+    params = [p for p in command.params if p.slash]
+
+    async def callback(interaction, **kwargs):
+        raw = {name: _slash_value(value)
+               for name, value in kwargs.items() if value is not None}
+        await _run_slash(interaction, command.name, raw)
+
+    annotations = {"interaction": discord.Interaction}
+    defaults = {}
+    for param in params:
+        base = _TYPE_MAP[param.type]
+        if param.required:
+            annotations[param.name] = base
+        else:
+            annotations[param.name] = base | None
+            defaults[param.name] = None
+    callback.__annotations__ = annotations
+    callback.__defaults__ = tuple(defaults[p.name] for p in params
+                                  if not p.required)
+    # discord.py inspects the signature; rebuild it from the table
+    import inspect
+    signature_params = [inspect.Parameter(
+        "interaction", inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        annotation=discord.Interaction)]
+    for param in params:
+        signature_params.append(inspect.Parameter(
+            param.name, inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            default=inspect.Parameter.empty if param.required else None,
+            annotation=annotations[param.name]))
+    callback.__signature__ = inspect.Signature(signature_params)
+    callback.__name__ = "mu_" + command.name.replace(".", "_")
+
+    describe = {p.name: (p.help or p.name)[:100] for p in params}
+    if describe:
+        callback = app_commands.describe(**describe)(callback)
+    choices = {p.name: [app_commands.Choice(name=c, value=c)
+                        for c in p.choices]
+               for p in params if p.choices}
+    if choices:
+        callback = app_commands.choices(**choices)(callback)
+
+    slash_name = command.slash_path[-1]
+    slash_command = app_commands.Command(
+        name=slash_name, description=command.desc[:100],
+        callback=callback)
+
+    for param in params:
+        if not param.autocomplete:
+            continue
+        source = param.autocomplete
+
+        async def autocomplete(interaction, current, _source=source):
+            eng = engine()
+            if eng is None:
+                return []
+            values = await asyncio.to_thread(
+                eng.autocomplete, _source, current)
+            return [app_commands.Choice(name=v[:100], value=v[:100])
+                    for v in values]
+
+        slash_command.autocomplete(param.name)(autocomplete)
+    return slash_command
+
+
 def register(bot, log):
     global _log
     _log = log
     group = app_commands.Group(
         name="mu", description="mu's clown half (casuconsulto.click only)")
-
-    def cmd(name, description):
-        def decorator(fn):
-            group.command(name=name, description=description)(fn)
-            return fn
-        return decorator
-
-    @cmd("markov", "generate from the markov chain")
-    @app_commands.describe(length="words (default 4-33, max 256)",
-                           seed="seed word(s)")
-    async def mu_markov(interaction, length: int | None = None,
-                        seed: str | None = None):
-        args = " ".join(str(p) for p in (length, seed) if p is not None)
-        await _run_slash(interaction, "markov", args)
-
-    @cmd("markov-stats", "chain size, seed-vs-discord split")
-    async def mu_markov_stats(interaction):
-        await _run_slash(interaction, "markov.stats", "")
-
-    @cmd("chainsaw", "fetch a url and train the chain on it (member)")
-    @app_commands.describe(url="http/https url to chainsaw")
-    async def mu_chainsaw(interaction, url: str):
-        await _run_slash(interaction, "chainsaw", url)
-
-    @cmd("arith", "decode a number in [0,1) via the lexicon")
-    @app_commands.describe(number="decimal, fraction 3/7, or integer 42")
-    async def mu_arith(interaction, number: str):
-        await _run_slash(interaction, "arith", number)
-
-    @cmd("arith-encode", "encode text to a number via the lexicon")
-    @app_commands.describe(text="short text (max 64 chars)")
-    async def mu_arith_encode(interaction, text: str):
-        await _run_slash(interaction, "arith.encode", text)
-
-    @cmd("arith-stats", "lexicon size + source split")
-    async def mu_arith_stats(interaction):
-        await _run_slash(interaction, "arith.stats", "")
-
-    @cmd("excuse", "a random excuse")
-    async def mu_excuse(interaction):
-        await _run_slash(interaction, "excuse", "")
-
-    @cmd("success", "a random success phrase")
-    async def mu_success(interaction):
-        await _run_slash(interaction, "success", "")
-
-    @cmd("excuse-add", "add an excuse (member)")
-    @app_commands.describe(text="phrase, vars like {nick} {someone} {err}")
-    async def mu_excuse_add(interaction, text: str):
-        await _run_slash(interaction, "excuse.add", text)
-
-    @cmd("success-add", "add a success phrase (member)")
-    @app_commands.describe(text="phrase, vars like {nick} {someone} {err}")
-    async def mu_success_add(interaction, text: str):
-        await _run_slash(interaction, "success.add", text)
-
-    @cmd("barf", "barfs on someone (default: you)")
-    @app_commands.describe(user="target name")
-    async def mu_barf(interaction, user: str | None = None):
-        await _run_slash(interaction, "barf", user or "")
-
-    @cmd("fortune", "a short fortune")
-    async def mu_fortune(interaction):
-        await _run_slash(interaction, "fortune", "")
-
-    @cmd("cowsay", "the cow says it")
-    @app_commands.describe(text="what the cow says (max 200 chars)")
-    async def mu_cowsay(interaction, text: str):
-        await _run_slash(interaction, "cowsay", text)
-
-    @cmd("toilet", "figlet banner with ansi colors")
-    @app_commands.describe(text="banner text", font="font name or random",
-                           filter="filter/palette, e.g. neon:line or glitch:6")
-    async def mu_toilet(interaction, text: str, font: str | None = None,
-                        filter: str | None = None):
-        args = ""
-        if font:
-            args += f"-f {font} "
-        if filter:
-            args += f"-F {filter} "
-        await _run_slash(interaction, "toilet", args + text)
-
-    @cmd("toilet-fonts", "list/search toilet fonts")
-    @app_commands.describe(query="search text or /regex/")
-    async def mu_toilet_fonts(interaction, query: str | None = None):
-        await _run_slash(interaction, "toilet.fonts", query or "")
-
-    @cmd("toilet-filters", "list toilet filters + palettes")
-    async def mu_toilet_filters(interaction):
-        await _run_slash(interaction, "toilet.filters", "")
-
-    # discord caps a group at 25 children; art verbs nest as a
-    # subgroup (/mu art play|search|info|...) instead of art-* flat.
-    art_group = app_commands.Group(
-        name="art", description="ansi art archive", parent=group)
-
-    def art_cmd(name, description):
-        def decorator(fn):
-            art_group.command(name=name, description=description)(fn)
-            return fn
-        return decorator
-
-    @art_cmd("play", "play ansi art (rendered png by default)")
-    @app_commands.describe(name="piece name (default: random)",
-                           format="png (default) or code")
-    @app_commands.choices(format=[
-        app_commands.Choice(name="png", value="png"),
-        app_commands.Choice(name="code", value="code")])
-    async def mu_art(interaction, name: str | None = None,
-                     format: app_commands.Choice[str] | None = None):
-        args = name or ""
-        if format is not None:
-            args = (args + f" format:{format.value}").strip()
-        await _run_slash(interaction, "art", args)
-
-    @art_cmd("search", "search art names")
-    @app_commands.describe(query="substring or /regex/")
-    async def mu_art_search(interaction, query: str):
-        await _run_slash(interaction, "art.search", query)
-
-    @art_cmd("info", "art provenance")
-    @app_commands.describe(name="piece name")
-    async def mu_art_info(interaction, name: str):
-        await _run_slash(interaction, "art.info", name)
-
-    @art_cmd("mine", "art you captured")
-    async def mu_art_mine(interaction):
-        await _run_slash(interaction, "art.mine", "")
-
-    @art_cmd("user", "art captured by someone")
-    @app_commands.describe(nick="author name")
-    async def mu_art_user(interaction, nick: str | None = None):
-        await _run_slash(interaction, "art.user", nick or "")
-
-    @art_cmd("capture", "start capturing your paste as art (member)")
-    @app_commands.describe(name="name for the piece")
-    async def mu_art_capture(interaction, name: str):
-        await _run_slash(interaction, "art.listen", name)
-
-    @art_cmd("done", "finish + save the capture")
-    async def mu_art_done(interaction):
-        await _run_slash(interaction, "art.done", "")
-
-    @art_cmd("cancel", "discard the capture")
-    async def mu_art_cancel(interaction):
-        await _run_slash(interaction, "art.cancel", "")
-
-    @art_cmd("status", "capture session state")
-    async def mu_art_status(interaction):
-        await _run_slash(interaction, "art.status", "")
-
-    @cmd("score", "karma total")
-    @app_commands.describe(user="whose score")
-    async def mu_score(interaction, user: discord.User | None = None):
-        args = f"<@{user.id}>" if user else ""
-        await _run_slash(interaction, "score", args)
-
-    @cmd("url", "a random recorded url")
-    async def mu_url(interaction):
-        await _run_slash(interaction, "url", "")
-
-    @cmd("help", "clown verb list")
-    @app_commands.describe(verb="one verb, e.g. markov")
-    async def mu_help(interaction, verb: str | None = None):
-        await _run_slash(interaction, "help", verb or "")
-
-    @cmd("plug", "mu's clown modules + state")
-    async def mu_plug(interaction):
-        await _run_slash(interaction, "plug", "")
-
-    @cmd("status", "corpus split, gate, your opt-out state")
-    async def mu_status(interaction):
-        await _run_slash(interaction, "status", "")
-
-    @cmd("ignore", "stop training on your public messages")
-    async def mu_ignore(interaction):
-        await _run_slash(interaction, "ignore", "")
-
-    @cmd("unignore", "resume training on your public messages")
-    async def mu_unignore(interaction):
-        await _run_slash(interaction, "unignore", "")
-
+    subgroups = {}
+    for command in command_table.COMMANDS:
+        if not command.slash_path:
+            continue
+        parent = group
+        if len(command.slash_path) > 1:
+            subgroup_name = command.slash_path[0]
+            if subgroup_name not in subgroups:
+                subgroups[subgroup_name] = app_commands.Group(
+                    name=subgroup_name,
+                    description=f"{subgroup_name} verbs", parent=group)
+            parent = subgroups[subgroup_name]
+        parent.add_command(_make_slash_command(command))
     bot.tree.add_command(group)
     return group
 
