@@ -293,7 +293,18 @@ def register(bot, log):
     async def mu_toilet_filters(interaction):
         await _run_slash(interaction, "toilet.filters", "")
 
-    @cmd("art", "play ansi art (rendered png by default)")
+    # discord caps a group at 25 children; art verbs nest as a
+    # subgroup (/mu art play|search|info|...) instead of art-* flat.
+    art_group = app_commands.Group(
+        name="art", description="ansi art archive", parent=group)
+
+    def art_cmd(name, description):
+        def decorator(fn):
+            art_group.command(name=name, description=description)(fn)
+            return fn
+        return decorator
+
+    @art_cmd("play", "play ansi art (rendered png by default)")
     @app_commands.describe(name="piece name (default: random)",
                            format="png (default) or code")
     @app_commands.choices(format=[
@@ -306,39 +317,39 @@ def register(bot, log):
             args = (args + f" format:{format.value}").strip()
         await _run_slash(interaction, "art", args)
 
-    @cmd("art-search", "search art names")
+    @art_cmd("search", "search art names")
     @app_commands.describe(query="substring or /regex/")
     async def mu_art_search(interaction, query: str):
         await _run_slash(interaction, "art.search", query)
 
-    @cmd("art-info", "art provenance")
+    @art_cmd("info", "art provenance")
     @app_commands.describe(name="piece name")
     async def mu_art_info(interaction, name: str):
         await _run_slash(interaction, "art.info", name)
 
-    @cmd("art-mine", "art you captured")
+    @art_cmd("mine", "art you captured")
     async def mu_art_mine(interaction):
         await _run_slash(interaction, "art.mine", "")
 
-    @cmd("art-user", "art captured by someone")
+    @art_cmd("user", "art captured by someone")
     @app_commands.describe(nick="author name")
     async def mu_art_user(interaction, nick: str | None = None):
         await _run_slash(interaction, "art.user", nick or "")
 
-    @cmd("art-capture", "start capturing your paste as art (member)")
+    @art_cmd("capture", "start capturing your paste as art (member)")
     @app_commands.describe(name="name for the piece")
     async def mu_art_capture(interaction, name: str):
         await _run_slash(interaction, "art.listen", name)
 
-    @cmd("art-done", "finish + save the capture")
+    @art_cmd("done", "finish + save the capture")
     async def mu_art_done(interaction):
         await _run_slash(interaction, "art.done", "")
 
-    @cmd("art-cancel", "discard the capture")
+    @art_cmd("cancel", "discard the capture")
     async def mu_art_cancel(interaction):
         await _run_slash(interaction, "art.cancel", "")
 
-    @cmd("art-status", "capture session state")
+    @art_cmd("status", "capture session state")
     async def mu_art_status(interaction):
         await _run_slash(interaction, "art.status", "")
 

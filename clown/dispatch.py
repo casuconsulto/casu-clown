@@ -698,7 +698,7 @@ class Engine:
             return Reply(f"{ctx.user_name}: {self._excuse(ctx, ':art')} "
                          "(THERE WAS A FUCKIN ERROR OR SOME SHIT IDK)")
         caption = (f"{piece['name']} · {piece.get('source', 'tcpbot-seed')} "
-                   f"· /mu art-info {piece['name']}")
+                   f"· /mu art info {piece['name']}")
         plain = art_mod.strip_codes(text)
         if fmt == "code":
             body = plain

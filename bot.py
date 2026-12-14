@@ -1333,7 +1333,11 @@ bot.tree.add_command(palette_group)
 # /mu slash group + :verb keyword surface, guild-gated fail-closed
 # to casuconsulto.click (MU_CLOWN_GUILD_ID). see TCP-MIRROR-SPEC.md.
 if _clown_surface is not None:
-    _clown_surface.register(bot, log)
+    try:
+        _clown_surface.register(bot, log)
+    except Exception:
+        log.exception("clown surface register failed; glitch/ransom "
+                      "continue without it")
 
 
 # ---------- builder threads: every message is a turn ----------
