@@ -8,7 +8,9 @@ irc colors but do have ansi. no shell anywhere.
 """
 
 import glob
+import io
 import os
+import zipfile
 import random
 import re
 
@@ -103,7 +105,20 @@ class Font:
         self._load()
 
     def _load(self):
-        raw = open(self.path, "rb").read().decode("utf-8", "ignore")
+        data = open(self.path, "rb").read()
+        if data[:2] == b"PK":
+            # toilet ships some .tlf zipped (mono9/ascii12/... on
+            # ec2 rendered as invalid-header before dec 14)
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names = [n for n in archive.namelist()
+                         if not n.endswith("/")]
+                data = archive.read(names[0]) if names else b""
+        try:
+            raw = data.decode("utf-8")
+        except UnicodeDecodeError:
+            # old figlet fonts (Pyramid) carry a non-utf8 hardblank
+            # byte; latin-1 keeps bytes 1:1 instead of dropping it
+            raw = data.decode("latin-1")
         lines = raw.splitlines()
         header = lines[0] if lines else ""
         match = re.match(

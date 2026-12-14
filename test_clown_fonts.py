@@ -121,3 +121,20 @@ def test_render_png_fallback_not_tofu():
     wide = Image.open(io.BytesIO(art.render_png("ＡＡ")[0]))
     narrow = Image.open(io.BytesIO(art.render_png("AA")[0]))
     assert wide.width == narrow.width * 2
+
+
+def test_toilet_zipped_and_latin1_fonts():
+    import zipfile
+    path = tempfile.mkdtemp()
+    lines = ["tlf2a$ 1 1 3 -1 0 0 0 0"]
+    lines += [chr(cp) + "@" for cp in range(32, 127)]
+    with zipfile.ZipFile(os.path.join(path, "mono9.tlf"), "w") as z:
+        z.writestr("-", "\n".join(lines) + "\n")
+    # Pyramid-shaped: hardblank is a raw non-utf8 byte
+    raw = ["flf2a\xa0 1 1 3 -1 0".encode("latin-1")]
+    raw += [(chr(cp) + "@").encode("latin-1") for cp in range(32, 127)]
+    with open(os.path.join(path, "pyramid.flf"), "wb") as fh:
+        fh.write(b"\n".join(raw) + b"\n")
+    engine = toilet_mod.Toilet(path)
+    assert engine.render("hi", font_name="mono9") == ["hi"]
+    assert engine.render("hi", font_name="pyramid") == ["hi"]
