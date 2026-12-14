@@ -32,7 +32,30 @@ class TestRansomCommand(unittest.TestCase):
         self.assertIn("ransom", names)
         cmd = bot.bot.tree.get_command("ransom")
         params = [p.name for p in cmd.parameters]
-        self.assertEqual(params, ["text", "artist", "seed"])
+        self.assertEqual(params, [
+            "text", "artist", "seed", "sources", "gap", "pitch",
+            "pitch_vary", "engine", "timing", "speechiness",
+            "boundary_extend"])
+        by_name = {p.name: p for p in cmd.parameters}
+        # web-ui parity: same defaults and ranges as POST /api/say
+        self.assertEqual(by_name["gap"].default, 0.0)
+        self.assertEqual((by_name["gap"].min_value,
+                          by_name["gap"].max_value), (-0.05, 1.0))
+        self.assertEqual((by_name["pitch"].min_value,
+                          by_name["pitch"].max_value), (-12.0, 12.0))
+        self.assertEqual((by_name["pitch_vary"].min_value,
+                          by_name["pitch_vary"].max_value), (0.0, 6.0))
+        self.assertEqual(by_name["speechiness"].default, 1.0)
+        self.assertEqual((by_name["speechiness"].min_value,
+                          by_name["speechiness"].max_value), (0.0, 2.0))
+        self.assertEqual(by_name["boundary_extend"].default, True)
+        self.assertEqual(by_name["sources"].default, False)
+        self.assertEqual(
+            [c.value for c in by_name["engine"].choices],
+            ["rubberband", "ffmpeg", "phasevocoder"])
+        self.assertEqual(
+            [c.value for c in by_name["timing"].choices],
+            ["model", "constant"])
 
     def test_guild_gate_fail_closed(self):
         old_only, old_id = bot.RANSOM_GUILD_ONLY, bot.RANSOM_GUILD_ID
@@ -75,6 +98,59 @@ class TestRansomCommand(unittest.TestCase):
         self.assertIn("plugh", note)
         clean = bot._ransom_note({"said": 2, "total": 2, "skipped": []})
         self.assertNotIn("can't say", clean)
+
+
+    def test_body_forwards_all_params(self):
+        body = bot._ransom_body(
+            "we[gap=0.5] have your attention", " Adele ", 7, 0.2,
+            -3.0, 1.5, "ffmpeg", "constant", 0.5, False)
+        self.assertEqual(body, {
+            # in-text word[param] syntax passes through untouched
+            "text": "we[gap=0.5] have your attention",
+            "seed": 7, "gap": 0.2, "pitch": -3.0, "pitch_vary": 1.5,
+            "engine": "ffmpeg", "timing": "constant",
+            "speechiness": 0.5, "boundary_extend": False,
+            "artist": "Adele"})
+        bare = bot._ransom_body("hello", None, 0, 0.0, 0.0, 0.0,
+                                "rubberband", "model", 1.0, True)
+        self.assertNotIn("artist", bare)
+
+    def test_sources_lists_words_and_skipped(self):
+        payload = {"said": 2, "total": 3, "words": [
+            {"token": "we", "skipped": False, "artist": "Adele",
+             "song": "Hello", "confidence": 0.91,
+             "flagged_fallback": False},
+            {"token": "xyzzy", "skipped": True, "artist": None,
+             "song": None, "confidence": None,
+             "flagged_fallback": False},
+            {"token": "attention", "skipped": False,
+             "artist": "Tommy Wright III", "song": "Gangsta",
+             "confidence": 0.5, "flagged_fallback": True}]}
+        chunks = bot._ransom_sources(payload)
+        self.assertEqual(len(chunks), 1)
+        self.assertIn("`we` — Adele — Hello (conf 0.91)", chunks[0])
+        self.assertIn("`xyzzy` — skipped", chunks[0])
+        self.assertIn("[flagged fallback]", chunks[0])
+
+    def test_sources_chunks_under_limit(self):
+        payload = {"said": 60, "total": 60, "words": [
+            {"token": f"word{i}", "skipped": False,
+             "artist": "Some Artist With A Long Name",
+             "song": "A Fairly Long Song Title Here",
+             "confidence": 0.5, "flagged_fallback": False}
+            for i in range(60)]}
+        chunks = bot._ransom_sources(payload)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(c) <= 1900 for c in chunks))
+
+    def test_error_names_bad_token(self):
+        class FakeResp:
+            status_code = 400
+            text = ""
+            def json(self):
+                return {"error": "word-params: unknown param 'bogus' "
+                                 "in token 'we[bogus=1]'"}
+        self.assertIn("we[bogus=1]", bot._ransom_error(FakeResp()))
 
 
 if __name__ == "__main__":

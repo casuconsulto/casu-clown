@@ -12,13 +12,18 @@ library live in the api.
   exactly one of `preset` / `dsl`. ephemeral by default — nothing
   is stored unless you give an `id:`, a `slug:`, or `save:true`.
   the glitch happens, then politely evaporates.
-- `/ransom text:<words> [artist:<name>] [seed:<int>]` — audio
+- `/ransom text:<words> [artist] [seed] [sources] [gap] [pitch]
+  [pitch_vary] [engine] [timing] [speechiness] [boundary_extend]`
+  — audio
   ransom note: splices the sentence out of other artists' stems
   via the ransom service (`RANSOM_API_URL`, service-token auth).
   reply is a discord voice-message bubble (ogg/opus + real
   waveform) when conversion works, plain `ransom-<hash>.wav`
   attachment otherwise; words the corpus can't say are skipped
-  in the audio and named in the reply. guild-restricted by
+  in the audio and named in the reply. parameters match the
+  ransom web ui (same names/defaults/ranges); in-text per-word
+  `word[param=val:...]` notation passes through; `sources:true`
+  adds a followup listing every word's source (artist — song). guild-restricted by
   default (`RANSOM_GUILD_ONLY=1` + `RANSOM_GUILD_ID`, fail-closed);
   `RANSOM_GUILD_ONLY=0` opens it everywhere mu is, like `/glitch`.
 - `/dsl [query]` — the cheat sheet: no query fetches the full sheet
