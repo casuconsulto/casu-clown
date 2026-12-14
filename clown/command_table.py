@@ -208,7 +208,7 @@ COMMANDS = [
                        help="on/off/status/kill (mod for on/off/kill)"),),
             cooldown_user=0, phase=4, slash_path=("ai", "room")),
     Command("ai.absurd", "ai absurdity dial 0-3 for this room (mod)",
-            params=(_p("level", type="int", required=True,
+            params=(_p("level", type="choice", required=True,
                        choices=("0", "1", "2", "3"),
                        help="0 almost straight .. 3 full off-axis"),),
             gate="mod", cooldown_user=0, phase=4,

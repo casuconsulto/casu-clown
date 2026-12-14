@@ -193,10 +193,16 @@ class Participant:
             return self._provider(model, messages, max_tokens, timeout)
         if not self.api_key:
             raise ProviderError("no api key")
-        body = json.dumps({
+        payload = {
             "model": model, "messages": messages,
             "max_tokens": max_tokens, "temperature": 0.9,
-        }).encode()
+        }
+        if "gpt-oss" in model:
+            # reasoning model: without this the 60-token budget is
+            # eaten by reasoning and content comes back empty
+            # (proven live dec 14 phase4 selftest)
+            payload["reasoning_effort"] = "low"
+        body = json.dumps(payload).encode()
         req = urllib.request.Request(
             self.api_base + "/chat/completions", data=body, method="POST",
             headers={"content-type": "application/json",
@@ -570,7 +576,7 @@ class Participant:
                 [{"role": "system",
                   "content": persona_prompt(absurdity)},
                  {"role": "user", "content": user}],
-                max_tokens=60, timeout=30)
+                max_tokens=256, timeout=30)
         except ProviderError:
             self._note_provider_error()
             if prompted:
