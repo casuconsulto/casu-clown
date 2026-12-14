@@ -1681,6 +1681,27 @@ async def _send_voice_message(interaction, ogg: bytes, filename: str,
         return False
 
 
+def _event_phrase(kind: str, channel_id, exempt: bool = False) -> str:
+    """excuse/success event seam (§7.2): phrase rides the factual
+    line, rate-capped in the clown store; "" when capped/asleep."""
+    try:
+        if _clown_surface is None:
+            return ""
+        eng = _clown_surface.engine()
+        if eng is None:
+            return ""
+        allowed, _reason = eng.store.event_phrase_allowed(
+            str(channel_id or ""), exempt=exempt)
+        if not allowed:
+            return ""
+        phrase = eng.store.flavor_draw(kind, {"cmd": "ransom"})
+        eng.store.log_event(
+            "flavor-event", f"{kind} src=ransom c={channel_id} summary=")
+        return phrase
+    except Exception:
+        return ""
+
+
 @bot.tree.command(name="ransom",
                   description="splice a sentence out of other artists' stems — audio ransom note")
 @app_commands.describe(
@@ -1707,27 +1728,6 @@ async def _send_voice_message(interaction, ogg: bytes, filename: str,
         app_commands.Choice(name="constant", value="constant"),
     ],
 )
-def _event_phrase(kind: str, channel_id, exempt: bool = False) -> str:
-    """excuse/success event seam (§7.2): phrase rides the factual
-    line, rate-capped in the clown store; "" when capped/asleep."""
-    try:
-        if _clown_surface is None:
-            return ""
-        eng = _clown_surface.engine()
-        if eng is None:
-            return ""
-        allowed, _reason = eng.store.event_phrase_allowed(
-            str(channel_id or ""), exempt=exempt)
-        if not allowed:
-            return ""
-        phrase = eng.store.flavor_draw(kind, {"cmd": "ransom"})
-        eng.store.log_event(
-            "flavor-event", f"{kind} src=ransom c={channel_id} summary=")
-        return phrase
-    except Exception:
-        return ""
-
-
 async def ransom_cmd(
         interaction: discord.Interaction, text: str,
         artist: str | None = None, seed: int = 0,
