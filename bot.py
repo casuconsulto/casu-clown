@@ -1329,7 +1329,7 @@ async def palette_share(interaction: discord.Interaction, name: str):
 
 bot.tree.add_command(palette_group)
 
-# ---------- mu clown half (tcpbot mirror phase 2) ----------
+# ---------- mu clown half (tcpbot mirror phases 2-3) ----------
 # /mu slash group + :verb keyword surface, guild-gated fail-closed
 # to casuconsulto.click (MU_CLOWN_GUILD_ID). see TCP-MIRROR-SPEC.md.
 if _clown_surface is not None:
@@ -1340,14 +1340,37 @@ if _clown_surface is not None:
                       "continue without it")
 
 
+@bot.event
+async def on_message_delete(message: discord.Message):
+    # clown recent-cache forget (§3.3); nothing else keeps raw text
+    if _clown_surface is not None:
+        try:
+            await _clown_surface.handle_delete(message)
+        except Exception:
+            log.exception("clown handle_delete failed channel=%s",
+                          message.channel.id)
+
+
+@bot.event
+async def on_message_edit(before: discord.Message,
+                          after: discord.Message):
+    if _clown_surface is not None:
+        try:
+            await _clown_surface.handle_edit(before, after)
+        except Exception:
+            log.exception("clown handle_edit failed channel=%s",
+                          after.channel.id)
+
+
 # ---------- builder threads: every message is a turn ----------
 
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot:
         return
-    # clown keyword verbs / capture / training (public channels of
-    # the gated guild only; builder threads are private and disjoint)
+    # clown keyword verbs / capture / passive triggers, karma,
+    # regices / url recording / training (public channels of the
+    # gated guild only; builder threads are private and disjoint)
     if _clown_surface is not None and not isinstance(
             message.channel, discord.Thread):
         try:
