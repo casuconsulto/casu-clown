@@ -19,6 +19,7 @@ from discord import app_commands
 
 from . import command_table
 from . import dispatch
+from . import seam as seam_mod
 from .art import ArtDB
 from .store import Store
 from .toilet import Toilet
@@ -59,6 +60,12 @@ def engine():
         if _log:
             _log.info("clown engine up guild=%s store=%s art=%s fonts=%s",
                       GUILD_ID, STORE_PATH, ART_DB_PATH, FONTS_DIR)
+        try:
+            seam_mod.maybe_start(store, lambda: _intent_ok, GUILD_ID,
+                                 log=_log)
+        except Exception:
+            if _log:
+                _log.exception("clown seam failed to start")
     return _engine
 
 

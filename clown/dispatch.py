@@ -59,6 +59,18 @@ class Ctx:
     mentioned_members: dict = field(default_factory=dict)
 
     @property
+    def exempt(self):
+        """oz, dec 14 2026: "I AM ADMIN. I GET 0 COOLDOWN" — server
+        owner + admin role exempt from ALL mu cooldowns/rate limits
+        (clown verbs, triggers, karma pair, regice, did-you-mean,
+        flavor-add daily cap; bot.py mirrors for /ransom, /glitch
+        has none). exempt use is neither checked nor recorded, so
+        it never starts a channel cooldown blocking anyone else.
+        participant budget (phase 4) gates unprompted speech only
+        and never blocks exempt commands."""
+        return self.is_owner or "admin" in self.roles
+
+    @property
     def is_member(self):
         return self.is_owner or bool(self.roles & MEMBER_ROLES)
 
@@ -216,10 +228,11 @@ class Engine:
         close = difflib.get_close_matches(verb, names, n=1, cutoff=0.6)
         if not close and "." not in verb:
             return None  # not clearly a clown verb attempt; stay quiet
-        left = self.store.cooldown_left(
-            f"didyoumean:{ctx.channel_id}", 5)
-        if left > 0:
-            return None
+        if not ctx.exempt:
+            left = self.store.cooldown_left(
+                f"didyoumean:{ctx.channel_id}", 5)
+            if left > 0:
+                return None
         if close:
             return Reply(f"unknown verb `:{verb}` — did you mean "
                          f"`:{close[0]}`? (`:help` lists them)")
@@ -297,6 +310,52 @@ class Engine:
             text, ctx.channel_id)
         return report
 
+    # -- throttle config (phase 5, §9.5): tacitus writes via seam,
+    # mu enforces; cached <=60s. per-verb targets + families.
+    _THROTTLE_FAMILY = {"art": "art", "art.search": "art",
+                        "art.info": "art", "art.mine": "art",
+                        "art.user": "art", "toilet": "toilet",
+                        "toilet.fonts": "toilet",
+                        "toilet.filters": "toilet", "cowsay": "cowsay",
+                        "fortune": "fortune", "markov": "markov",
+                        "chainsaw": "chainsaw"}
+
+    def _throttle_cfg(self):
+        now = time.time()
+        cached = getattr(self, "_throttle_cache", None)
+        if cached and now - cached[0] < 60:
+            return cached[1]
+        try:
+            cfg = self.store.throttle_all()
+        except Exception:
+            cfg = {}
+        self._throttle_cache = (now, cfg)
+        return cfg
+
+    def _throttle_for(self, verb):
+        cfg = self._throttle_cfg()
+        merged = dict(cfg.get("default", {}))
+        family = self._THROTTLE_FAMILY.get(verb)
+        if family and family != verb:
+            merged.update(cfg.get(family, {}))
+        merged.update(cfg.get(verb, {}))
+        return merged
+
+    def _throttle_enabled(self, verb):
+        return self._throttle_for(verb).get("enabled", "1") not in (
+            "0", "off", "false")
+
+    def _throttle_cooldown(self, verb, spec_cd):
+        raw = self._throttle_for(verb).get("cooldown_s")
+        if raw is None:
+            return spec_cd
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return spec_cd
+        # §9.5: throttle may tighten, never loosen below half spec.
+        return max(val, spec_cd / 2) if spec_cd else val
+
     def record_urls(self, ctx, text):
         """url recording (§7.3): http/https from public channels
         into the shared store. caller enforces listening + human +
@@ -330,10 +389,14 @@ class Engine:
 
     def _trigger(self, ctx, trigger):
         name, response, cooldown = trigger
-        left = self.store.cooldown_left(
-            f"pattern:{name}:{ctx.channel_id}", cooldown)
-        if left > 0:
-            return None
+        if not ctx.exempt:
+            if not self._throttle_enabled("triggers"):
+                return None
+            cooldown = self._throttle_cooldown("triggers", cooldown)
+            left = self.store.cooldown_left(
+                f"pattern:{name}:{ctx.channel_id}", cooldown)
+            if left > 0:
+                return None
         self.store.log_event("trigger",
                              f"{name} c={ctx.channel_id}")
         if response == "success":
@@ -378,10 +441,11 @@ class Engine:
             target_id, target_name = resolved
         if str(target_id) == str(ctx.user_id):
             return None  # no self-vote (anti-farm divergence, §8.3)
-        left = self.store.cooldown_left(
-            f"karma:{ctx.user_id}:{target_id}", 60)
-        if left > 0:
-            return None  # 60s per voter→target pair, silent
+        if not ctx.exempt:
+            left = self.store.cooldown_left(
+                f"karma:{ctx.user_id}:{target_id}", 60)
+            if left > 0:
+                return None  # 60s per voter→target pair, silent
         score = self.store.karma_vote(ctx.user_id, target_id, delta)
         self.store.log_event(
             "karma", f"v={ctx.user_id} t={target_id} d={delta} "
@@ -392,10 +456,11 @@ class Engine:
 
     def _regice(self, ctx, regice):
         kind, first, second, flags = regice
-        left = self.store.cooldown_left(
-            f"regice:{ctx.channel_id}", 10)
-        if left > 0:
-            return None
+        if not ctx.exempt:
+            left = self.store.cooldown_left(
+                f"regice:{ctx.channel_id}", 10)
+            if left > 0:
+                return None
         bucket = list(self.recent.get(ctx.channel_id, ()))
         if not bucket:
             return None
@@ -440,13 +505,17 @@ class Engine:
                          ephemeral=True)
         if spec.gate == "mod" and not ctx.is_mod:
             return Reply(f"{ctx.user_name}: mod-only verb.", ephemeral=True)
-        if spec.cooldown_user:
+        if not ctx.exempt and not self._throttle_enabled(verb):
+            return Reply(self._excuse(ctx, verb) +
+                         f" ({verb} is throttled off)", ephemeral=True)
+        if spec.cooldown_user and not ctx.exempt:
+            cd = self._throttle_cooldown(verb, spec.cooldown_user)
             left = self.store.cooldown_left(
-                f"verb:{verb}:u:{ctx.user_id}", spec.cooldown_user)
+                f"verb:{verb}:u:{ctx.user_id}", cd)
             if left > 0:
                 return Reply(f"{ctx.user_name}: cooldown — {left:.0f}s.",
                              ephemeral=True)
-        if spec.cooldown_channel:
+        if spec.cooldown_channel and not ctx.exempt:
             left = self.store.cooldown_left(
                 f"verb:{verb}:c:{ctx.channel_id}", spec.cooldown_channel)
             if left > 0:
@@ -611,7 +680,8 @@ class Engine:
         error = flavor_mod.validate_add(text)
         if error:
             return Reply(f"{ctx.user_name}: {error}", ephemeral=True)
-        if not self.store.flavor_add_allowance(ctx.user_id):
+        if not ctx.exempt and \
+                not self.store.flavor_add_allowance(ctx.user_id):
             return Reply(f"{ctx.user_name}: flavor add limit hit "
                          "(10/day).", ephemeral=True)
         inserted = self.store.flavor_add(kind, text.strip(),

@@ -536,3 +536,173 @@ class Store:
                     "INSERT OR IGNORE INTO flavor(kind,string,source)"
                     " VALUES (?,?,'tcpbot-seed')", (kind, string))
             self.db.commit()
+
+    # -- phase 5 seam state (§7.1): throttle / ai rooms / purge /
+    # art hide / event-phrase rate caps. tacitus writes via the
+    # loopback hmac seam; mu enforces in dispatch.
+    def throttle_all(self):
+        with self._lock:
+            out = {}
+            for target, param, value in self.db.execute(
+                    "SELECT target, param, value FROM throttle"):
+                out.setdefault(target, {})[param] = value
+            return out
+
+    def throttle_set(self, target, param, value):
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO throttle(target,param,value) VALUES (?,?,?)"
+                " ON CONFLICT(target,param) DO UPDATE SET"
+                " value=excluded.value",
+                (target, param, str(value)))
+            self.db.commit()
+        return self.throttle_all()
+
+    def throttle_reset(self, target):
+        with self._lock:
+            cur = self.db.execute(
+                "DELETE FROM throttle WHERE target=?", (target,))
+            self.db.commit()
+            return cur.rowcount
+
+    def ai_rooms_all(self):
+        with self._lock:
+            killed = self.db.execute(
+                "SELECT value FROM meta WHERE key='ai_killed'"
+            ).fetchone()
+            rooms = [{"channel_id": r[0], "enabled": bool(r[1]),
+                      "absurdity": r[2], "enabled_by": r[3],
+                      "enabled_at": r[4]}
+                     for r in self.db.execute(
+                         "SELECT channel_id, enabled, absurdity,"
+                         " enabled_by, enabled_at FROM ai_rooms"
+                         " ORDER BY channel_id")]
+            return {"rooms": rooms,
+                    "killed": bool(killed and killed[0] == "1")}
+
+    def ai_room_set(self, channel_id, enabled=None, absurdity=None,
+                    by=None):
+        now = int(time.time())
+        with self._lock:
+            row = self.db.execute(
+                "SELECT enabled, absurdity FROM ai_rooms"
+                " WHERE channel_id=?", (str(channel_id),)).fetchone()
+            cur_enabled = row[0] if row else 0
+            cur_abs = row[1] if row else 2
+            if enabled is not None:
+                cur_enabled = 1 if enabled else 0
+                if enabled:
+                    # re-enabling a room clears the global latch for
+                    # that room only by explicit operator action.
+                    self.db.execute(
+                        "DELETE FROM meta WHERE key='ai_killed'")
+            if absurdity is not None:
+                cur_abs = max(0, min(3, int(absurdity)))
+            self.db.execute(
+                "INSERT INTO ai_rooms(channel_id,enabled,absurdity,"
+                "enabled_by,enabled_at) VALUES (?,?,?,?,?)"
+                " ON CONFLICT(channel_id) DO UPDATE SET"
+                " enabled=excluded.enabled,"
+                " absurdity=excluded.absurdity,"
+                " enabled_by=excluded.enabled_by,"
+                " enabled_at=excluded.enabled_at",
+                (str(channel_id), cur_enabled, cur_abs,
+                 str(by) if by else None, now))
+            self.db.commit()
+        return self.ai_rooms_all()
+
+    def ai_kill(self, by=None):
+        with self._lock:
+            self.db.execute("UPDATE ai_rooms SET enabled=0")
+            self.db.execute(
+                "INSERT INTO meta(key,value) VALUES ('ai_killed','1')"
+                " ON CONFLICT(key) DO UPDATE SET value='1'")
+            self.db.commit()
+        self.log_event("ai-kill", f"by={by}")
+        return self.ai_rooms_all()
+
+    def purge_user(self, user_id, what="all"):
+        counts = {}
+        uid = str(user_id)
+        with self._lock:
+            if what in ("urls", "all"):
+                counts["urls"] = self.db.execute(
+                    "DELETE FROM urls WHERE poster_id=?",
+                    (uid,)).rowcount
+            if what in ("karma", "all"):
+                counts["karma"] = self.db.execute(
+                    "DELETE FROM karma WHERE voter_id=? OR target_id=?",
+                    (uid, uid)).rowcount
+            if what in ("optout", "all"):
+                counts["optout"] = self.db.execute(
+                    "DELETE FROM opt_outs WHERE user_id=?",
+                    (uid,)).rowcount
+            self.db.commit()
+        return counts
+
+    def purge_seed(self):
+        counts = {}
+        with self._lock:
+            for table in ("markov_edges", "arith_edges", "flavor"):
+                counts[table] = self.db.execute(
+                    f"DELETE FROM {table} WHERE source='tcpbot-seed'"
+                ).rowcount
+            self.db.execute(
+                "DELETE FROM markov_meta WHERE source='tcpbot-seed'")
+            self.db.execute(
+                "DELETE FROM arith_meta WHERE source='tcpbot-seed'")
+            self.db.commit()
+        return counts
+
+    def art_hide_set(self, name, hide, by=None):
+        with self._lock:
+            if hide:
+                cur = self.db.execute(
+                    "INSERT OR IGNORE INTO art_hidden(name,hidden_by,at)"
+                    " VALUES (?,?,?)",
+                    (name, str(by) if by else None, int(time.time())))
+            else:
+                cur = self.db.execute(
+                    "DELETE FROM art_hidden WHERE name=? COLLATE NOCASE",
+                    (name,))
+            self.db.commit()
+            return cur.rowcount > 0
+
+    def event_phrase_allowed(self, channel_id, exempt=False,
+                             join=False, now=None):
+        """§7.2 rate discipline: <=1/channel/10min, <=6/hour server.
+        joins exempt from the channel cap, not the hour cap.
+        owner/admin actor exempt from all caps (oz dec 14)."""
+        if exempt:
+            return True, "exempt"
+        now = int(time.time()) if now is None else now
+        with self._lock:
+            hour = self.db.execute(
+                "SELECT COUNT(*) FROM events WHERE kind='flavor-event'"
+                " AND at>?", (now - 3600,)).fetchone()[0]
+            if hour >= 6:
+                return False, "hour-cap"
+            if not join and channel_id:
+                recent = self.db.execute(
+                    "SELECT COUNT(*) FROM events"
+                    " WHERE kind='flavor-event' AND at>?"
+                    " AND detail LIKE ?",
+                    (now - 600, f"%c={channel_id} %")).fetchone()[0]
+                if recent >= 1:
+                    return False, "channel-cap"
+        return True, "ok"
+
+    def health_counts(self):
+        with self._lock:
+            def one(sql):
+                return self.db.execute(sql).fetchone()[0]
+            return {
+                "urls": one("SELECT COUNT(*) FROM urls"),
+                "karma_votes": one("SELECT COUNT(*) FROM karma"),
+                "opt_outs": one("SELECT COUNT(*) FROM opt_outs"),
+                "art_captures": one(
+                    "SELECT COUNT(*) FROM art_captures"),
+                "art_hidden": one("SELECT COUNT(*) FROM art_hidden"),
+                "flavor": {r[0]: r[1] for r in self.db.execute(
+                    "SELECT kind, COUNT(*) FROM flavor GROUP BY kind")},
+            }
