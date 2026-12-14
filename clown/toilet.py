@@ -117,15 +117,32 @@ class Font:
         comment_lines = int(match.group(6))
         self.full_layout = int(match.group(8)) if match.group(8) else None
         idx = 1 + comment_lines
-        first = lines[idx] if idx < len(lines) else ""
-        endmark = first[-1] if first else "@"
 
         def read_char(start):
+            # endmark is per-glyph, not global (oz live bug dec 14:
+            # fullcyrillic + glitch:3 rendered mangled/tofu). figlet
+            # fonts use one endmark (@/#/$) for every glyph, but
+            # toilet's utf8 fonts (fullcyrillic, fauxcyrillic,
+            # circle, bfraktur, future, emboss, letter, ...) end
+            # each glyph line with the mapped ascii char itself:
+            # "Һh", "╹!!", "ⒶA". assuming "@" left that terminator
+            # in the output ("Һhэeꙇl..."). derive the endmark from
+            # the glyph's own last line: strip one from every line,
+            # two from the last when doubled — except height-1
+            # toilet fonts, whose single line carries one terminator
+            # ("Һh" -> "Һ"); height-1 figlet fonts that double a
+            # classic endmark ("A@@", "//-\\ ##") still strip two.
+            glyph = [lines[start + h] for h in range(self.height)]
+            last = glyph[-1] if glyph else ""
+            endmark = last[-1] if last else "@"
             matrix = []
-            for h in range(self.height):
-                line = lines[start + h]
-                if h == self.height - 1 and line.endswith(endmark * 2):
-                    line = line[:-2]
+            for h, line in enumerate(glyph):
+                if h == self.height - 1:
+                    if line.endswith(endmark * 2) and (
+                            self.height > 1 or endmark in "@#$%"):
+                        line = line[:-2]
+                    elif line.endswith(endmark):
+                        line = line[:-1]
                 elif line.endswith(endmark):
                     line = line[:-1]
                 matrix.append(line)

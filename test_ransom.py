@@ -80,6 +80,27 @@ class TestRansomCommand(unittest.TestCase):
             bot._ransom_cooldown_left(7, now=1000.0 + bot.RANSOM_COOLDOWN_S),
             0.0)
         bot._ransom_last.clear()
+        # oz dec 14: owner + admin role get 0 cooldown
+        bot._ransom_last[7] = 1000.0
+        self.assertEqual(
+            bot._ransom_cooldown_left(7, now=1001.0, exempt=True), 0.0)
+        bot._ransom_last.clear()
+
+        class Role:
+            def __init__(self, name):
+                self.name = name
+
+        class User:
+            def __init__(self, uid, roles=()):
+                self.id, self.roles = uid, [Role(r) for r in roles]
+
+        class Guild:
+            owner_id = 99
+
+        self.assertTrue(bot._cooldown_exempt(User(99), Guild()))
+        self.assertTrue(bot._cooldown_exempt(User(1, ("Admin",)), Guild()))
+        self.assertFalse(bot._cooldown_exempt(User(1, ("mod",)), Guild()))
+        self.assertFalse(bot._cooldown_exempt(User(1), None))
 
     def test_waveform_shape(self):
         wf = base64.b64decode(bot._ransom_waveform(make_wav()))

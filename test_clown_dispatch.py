@@ -240,3 +240,41 @@ if __name__ == "__main__":
                 failures += 1
                 print(f"FAIL {name}: {exc!r}")
     sys.exit(1 if failures else 0)
+
+
+def test_admin_owner_cooldown_exempt():
+    # oz dec 14 2026: "I AM ADMIN. I GET 0 COOLDOWN" — server
+    # owner + admin role exempt from ALL mu cooldowns/rate limits;
+    # exempt use neither checked nor recorded.
+    engine = make_engine(fetcher=lambda url: ["hello chain world"])
+    admin = ctx(user_id=50, roles=("admin",), channel_id=777)
+    owner = ctx(user_id=51, roles=(), channel_id=777, is_owner=True)
+    member = ctx(user_id=52, roles=("member",), channel_id=777)
+    assert admin.exempt and owner.exempt and not member.exempt
+    # verb user+channel cooldowns: chainsaw is 300s/120s, repeat ok
+    for who in (admin, admin, owner, owner):
+        reply = engine.handle_keyword(who, ":chainsaw https://x.example")
+        assert "CHAINSAW SUCCESSFUL" in reply.text, reply.text
+    # exempt use recorded nothing: member is not channel-blocked
+    reply = engine.handle_keyword(member, ":chainsaw https://x.example")
+    assert "CHAINSAW SUCCESSFUL" in reply.text, reply.text
+    # ...but member's own second try hits the cooldown as before
+    reply = engine.handle_keyword(member, ":chainsaw https://x.example")
+    assert "cooldown" in reply.text
+    # trigger pattern cooldown: admin "good bot" always answered
+    for _ in range(3):
+        assert engine.handle_passive(admin, "good bot") is not None
+    # karma pair cooldown + regice channel cooldown exempt
+    engine.cache_message(member, "the glitch eats", message_id=1)
+    admin.resolve_user = lambda name: (52, "user52")
+    for _ in range(3):
+        engine.handle_passive(admin, "user52++")
+    assert engine.store.karma_score(52)["score"] == 3
+    for _ in range(2):
+        reply = engine.handle_passive(admin, "s/glitch/mu/")
+        assert reply is not None and "meant" in reply.text
+    # flavor-add 10/day cap exempt (and unrecorded)
+    for i in range(12):
+        reply = engine.handle_keyword(
+            admin, f":excuse.add admin excuse number {i}")
+        assert "limit" not in reply.text, reply.text

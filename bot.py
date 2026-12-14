@@ -1514,7 +1514,22 @@ def _ransom_allowed(guild_id: int | None) -> bool:
     return bool(RANSOM_GUILD_ID) and str(guild_id or "") == RANSOM_GUILD_ID
 
 
-def _ransom_cooldown_left(user_id: int, now: float | None = None) -> float:
+def _cooldown_exempt(user, guild) -> bool:
+    """oz, dec 14 2026: "I AM ADMIN. I GET 0 COOLDOWN" — server
+    owner + admin role exempt from ALL mu cooldowns/rate limits
+    (clown in clown/dispatch.py Ctx.exempt, /ransom here;
+    /glitch has no cooldown to exempt)."""
+    if guild is not None and guild.owner_id == user.id:
+        return True
+    roles = getattr(user, "roles", None) or []
+    return any((getattr(r, "name", "") or "").lower() == "admin"
+               for r in roles)
+
+
+def _ransom_cooldown_left(user_id: int, now: float | None = None,
+                          exempt: bool = False) -> float:
+    if exempt:
+        return 0.0
     now = time.time() if now is None else now
     left = RANSOM_COOLDOWN_S - (now - _ransom_last.get(user_id, 0.0))
     return max(0.0, left)
@@ -1719,7 +1734,8 @@ async def ransom_cmd(
             f"too long — {RANSOM_MAX_CHARS} characters max per note.",
             ephemeral=True)
         return
-    left = _ransom_cooldown_left(interaction.user.id)
+    exempt = _cooldown_exempt(interaction.user, interaction.guild)
+    left = _ransom_cooldown_left(interaction.user.id, exempt=exempt)
     if left > 0:
         await interaction.response.send_message(
             f"one note at a time — {left:.0f}s cooldown.", ephemeral=True)
@@ -1729,7 +1745,8 @@ async def ransom_cmd(
             "ransom is not wired up on this bot yet (no service token).",
             ephemeral=True)
         return
-    _ransom_last[interaction.user.id] = time.time()
+    if not exempt:
+        _ransom_last[interaction.user.id] = time.time()
     log.info("ransom user=%s guild=%s chars=%d", interaction.user.id,
              interaction.guild_id, len(text))
     await interaction.response.defer()

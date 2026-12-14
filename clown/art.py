@@ -13,7 +13,9 @@ import os
 import random
 import re
 import sqlite3
+import struct
 import time
+import unicodedata
 import zlib
 
 MAX_SOURCE_BYTES = 256 * 1024
@@ -294,7 +296,7 @@ def render_png(text, cache_dir=None, font_path=None, font_size=16):
     cache_path = None
     if cache_dir:
         key = hashlib.sha256(
-            raw + f"|{font_size}|v1".encode()).hexdigest()
+            raw + f"|{font_size}|v2-fallback-chain".encode()).hexdigest()
         cache_path = os.path.join(cache_dir, key + ".png")
         if os.path.isfile(cache_path):
             os.utime(cache_path, None)
@@ -334,18 +336,135 @@ def _evict_cache(cache_dir, cap=CACHE_CAP_BYTES):
         pass
 
 
+# -- font fallback chain (oz live bug dec 14: fullcyrillic toilet
+#    banner rendered tofu+mangled; mangled was toilet.py's endmark,
+#    tofu is here). one mono font cannot cover the toilet/art
+#    glyph space: cyrillic-extended (ꙇ Ꙩ) is missing from DejaVu
+#    Sans Mono but present in DejaVu Sans; enclosed alphanumerics
+#    (Ⓐ) need Noto Sans Symbols; braille/dice/chess need Symbols2;
+#    math alphanumeric (𝕬 bfraktur) needs Noto Sans Math; fullwidth
+#    (Ａ wideterm), kana, 無 and CJK need the CJK subset. all
+#    embedded in clown/data/ (dejavu + noto, licenses alongside),
+#    no system-font dependence on ec2. per char, first font whose
+#    cmap covers it wins; a char no font covers renders as the
+#    primary's .notdef (visible tofu, never silently dropped) and
+#    missing_chars() names it for tests/status.
+_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+FONT_CHAIN = (
+    "DejaVuSansMono.ttf",       # primary mono: ascii/box/block/ansi
+    "DejaVuSans.ttf",           # cyrillic-ext, hebrew, braille, ipa
+    "NotoSansSymbols-Regular.ttf",   # enclosed, dingbats
+    "NotoSansSymbols2-Regular.ttf",  # braille, dice, chess, cards
+    "NotoSansMath-Regular.ttf",      # math alphanumeric (𝕬)
+    "NotoSansCJK-subset.ttf",        # fullwidth, kana, 無, CJK
+)
+_cmap_cache = {}
+
+
+def _font_cmap(path):
+    """codepoint ranges a ttf covers, parsed from its cmap table
+    (format 12 + format 4). no fontTools at runtime — it is not a
+    bot dependency. returns sorted [(lo, hi), ...]."""
+    if path in _cmap_cache:
+        return _cmap_cache[path]
+    ranges = []
+    try:
+        raw = open(path, "rb").read()
+        num_tables = struct.unpack(">H", raw[4:6])[0]
+        cmap_off = None
+        for i in range(num_tables):
+            rec = 12 + i * 16
+            if raw[rec:rec + 4] == b"cmap":
+                cmap_off = struct.unpack(">I", raw[rec + 8:rec + 12])[0]
+                break
+        if cmap_off is not None:
+            n_sub = struct.unpack(">H", raw[cmap_off + 2:cmap_off + 4])[0]
+            best = None  # (format, offset); prefer 12, then 4
+            for i in range(n_sub):
+                rec = cmap_off + 4 + i * 8
+                sub_off = cmap_off + struct.unpack(
+                    ">I", raw[rec + 4:rec + 8])[0]
+                fmt = struct.unpack(">H", raw[sub_off:sub_off + 2])[0]
+                if fmt in (4, 12) and (best is None or fmt > best[0]):
+                    best = (fmt, sub_off)
+            if best and best[0] == 12:
+                off = best[1]
+                n_groups = struct.unpack(">I", raw[off + 12:off + 16])[0]
+                for g in range(n_groups):
+                    rec = off + 16 + g * 12
+                    lo, hi, glyph = struct.unpack(
+                        ">III", raw[rec:rec + 12])
+                    if glyph or hi > lo:
+                        ranges.append((lo, hi))
+            elif best:
+                off = best[1]
+                seg_x2 = struct.unpack(">H", raw[off + 6:off + 8])[0]
+                seg = seg_x2 // 2
+                ends = struct.unpack(
+                    f">{seg}H", raw[off + 14:off + 14 + seg_x2])
+                starts = struct.unpack(
+                    f">{seg}H",
+                    raw[off + 16 + seg_x2:off + 16 + 2 * seg_x2])
+                ranges = [(lo, hi) for lo, hi in zip(starts, ends)
+                          if lo <= hi and hi != 0xFFFF]
+    except (OSError, struct.error, IndexError):
+        ranges = []
+    ranges.sort()
+    _cmap_cache[path] = ranges
+    return ranges
+
+
+def _covers(ranges, codepoint):
+    lo_i, hi_i = 0, len(ranges) - 1
+    while lo_i <= hi_i:
+        mid = (lo_i + hi_i) // 2
+        lo, hi = ranges[mid]
+        if codepoint < lo:
+            hi_i = mid - 1
+        elif codepoint > hi:
+            lo_i = mid + 1
+        else:
+            return True
+    return False
+
+
+def _chain_paths(font_path=None):
+    paths = []
+    if font_path:
+        paths.append(font_path)
+    for name in FONT_CHAIN:
+        path = os.path.join(_DATA_DIR, name)
+        if path not in paths and os.path.isfile(path):
+            paths.append(path)
+    return paths
+
+
+def missing_chars(text, font_path=None):
+    """chars in text no embedded font covers (would render tofu)."""
+    cmaps = [_font_cmap(p) for p in _chain_paths(font_path)]
+    return sorted({c for c in text if c not in " \n\t"
+                   and not any(_covers(cm, ord(c)) for cm in cmaps)})
+
+
+def _char_cells(char):
+    """terminal cell width: wide/fullwidth = 2, combining = 0."""
+    if unicodedata.combining(char):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+
 def _render_png_uncached(text, font_path, font_size):
     from PIL import Image, ImageDraw, ImageFont
 
-    if font_path is None:
-        font_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 "data", "DejaVuSansMono.ttf")
-    font = ImageFont.truetype(font_path, font_size)
+    chain = [(ImageFont.truetype(path, font_size), _font_cmap(path), path)
+             for path in _chain_paths(font_path)]
+    font = chain[0][0]
     cell_w = max(1, round(font.getlength("M")))
     ascent, descent = font.getmetrics()
     cell_h = ascent + descent
     rows = parse_grid(text)
-    cols = max((len(row) for row in rows), default=1) or 1
+    cols = max((sum(_char_cells(c) for c, _, _ in row)
+                for row in rows), default=1) or 1
     width, height = cols * cell_w, len(rows) * cell_h
     scaled = False
     scale = 1.0
@@ -355,21 +474,52 @@ def _render_png_uncached(text, font_path, font_size):
     image = Image.new("RGB", (max(1, width), max(1, height)), DEFAULT_BG)
     draw = ImageDraw.Draw(image)
     for y, row in enumerate(rows):
-        # background runs first
+        # cell x per char (wide chars take 2, combining share prev)
+        positions = []
         x = 0
-        while x < len(row):
-            bg = row[x][2]
-            run = x
+        for char, _fg, _bg in row:
+            cells = _char_cells(char)
+            positions.append((x, cells))
+            x += cells
+        # background runs first
+        i = 0
+        while i < len(row):
+            bg = row[i][2]
+            run = i
             while run < len(row) and row[run][2] == bg:
                 run += 1
             if bg != DEFAULT_BG:
-                draw.rectangle([x * cell_w, y * cell_h,
-                                run * cell_w - 1, (y + 1) * cell_h - 1],
+                x0 = positions[i][0]
+                x1 = positions[run - 1][0] + positions[run - 1][1]
+                draw.rectangle([x0 * cell_w, y * cell_h,
+                                x1 * cell_w - 1, (y + 1) * cell_h - 1],
                                fill=bg)
-            x = run
-        for x, (char, fg, _bg) in enumerate(row):
-            if char != " ":
-                draw.text((x * cell_w, y * cell_h), char, font=font, fill=fg)
+            i = run
+        for (char, fg, _bg), (cx, cells) in zip(row, positions):
+            if char == " ":
+                continue
+            glyph_font, glyph_path = font, chain[0][2]
+            for candidate, cmap, path in chain:
+                if _covers(cmap, ord(char)):
+                    glyph_font, glyph_path = candidate, path
+                    break
+            # center fallback/wide glyphs in their cell(s); primary
+            # mono glyphs are already cell-width. common baseline
+            # (anchor ls = left-baseline) so fallback fonts with a
+            # different ascent still sit on the row.
+            advance = glyph_font.getlength(char)
+            span = max(cells, 1) * cell_w
+            if advance > span:
+                # wide fallback glyph (𝕬): shrink to fit its cell
+                # instead of bleeding over neighbours
+                glyph_font = ImageFont.truetype(
+                    glyph_path,
+                    max(6, int(font_size * span / advance)))
+                advance = glyph_font.getlength(char)
+            dx = (span - advance) / 2 if glyph_font is not font \
+                or cells != 1 else 0
+            draw.text((cx * cell_w + dx, y * cell_h + ascent), char,
+                      font=glyph_font, fill=fg, anchor="ls")
     if scaled:
         image = image.resize(
             (max(1, round(width * scale)), max(1, round(height * scale))),
