@@ -1681,6 +1681,53 @@ async def _send_voice_message(interaction, ogg: bytes, filename: str,
         return False
 
 
+def _event_phrase(kind: str, channel_id, exempt: bool = False) -> str:
+    """excuse/success event seam (§7.2): phrase rides the factual
+    line, rate-capped in the clown store; "" when capped/asleep."""
+    try:
+        if _clown_surface is None:
+            return ""
+        eng = _clown_surface.engine()
+        if eng is None:
+            return ""
+        allowed, _reason = eng.store.event_phrase_allowed(
+            str(channel_id or ""), exempt=exempt)
+        if not allowed:
+            return ""
+        phrase = eng.store.flavor_draw(kind, {"cmd": "ransom"})
+        eng.store.log_event(
+            "flavor-event", f"{kind} src=ransom c={channel_id} summary=")
+        return phrase
+    except Exception:
+        return ""
+
+
+@bot.tree.command(name="ransom",
+                  description="splice a sentence out of other artists' stems — audio ransom note")
+@app_commands.describe(
+    text="the sentence to splice; word[param=val] per-word params ok (gap/speed/hold/pitch/gain/artist)",
+    artist="bias word picks toward this artist (optional)",
+    seed="seed for word choices — same text + seed = same note",
+    sources="also list every word's source (artist — song)",
+    gap="extra silence between words, seconds (-0.05..1.0, default 0)",
+    pitch="global pitch shift, semitones (-12..12, default 0)",
+    pitch_vary="random per-word pitch wobble, semitones (0..6, default 0)",
+    engine="stretch engine (default rubberband)",
+    timing="word timing: model or constant (default model)",
+    speechiness="timing model speechiness (0..2, default 1.0)",
+    boundary_extend="extend word boundaries into the stem (default true)",
+)
+@app_commands.choices(
+    engine=[
+        app_commands.Choice(name="rubberband", value="rubberband"),
+        app_commands.Choice(name="ffmpeg", value="ffmpeg"),
+        app_commands.Choice(name="phasevocoder", value="phasevocoder"),
+    ],
+    timing=[
+        app_commands.Choice(name="model", value="model"),
+        app_commands.Choice(name="constant", value="constant"),
+    ],
+)
 async def ransom_cmd(
         interaction: discord.Interaction, text: str,
         artist: str | None = None, seed: int = 0,
