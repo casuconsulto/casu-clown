@@ -351,6 +351,13 @@ class Store:
             self.db.commit()
             return 0.0
 
+    def cooldown_clear(self, key):
+        """forget one cooldown (selftest/admin; not a verb)."""
+        with self._lock:
+            self.db.execute("DELETE FROM cooldowns WHERE key=?",
+                            (key,))
+            self.db.commit()
+
     def log_event(self, kind, detail=""):
         with self._lock:
             self.db.execute(
@@ -358,13 +365,33 @@ class Store:
                 (int(time.time()), kind, detail[:300]))
             self.db.commit()
 
-    # -- karma / urls (read in phase 2; writers land phase 3) --------
+    # -- karma / urls (phase 3 writers; tacitus queries phase 5) ----
     def karma_score(self, user_id):
         with self._lock:
             row = self.db.execute(
                 "SELECT COALESCE(SUM(delta),0), COUNT(DISTINCT voter_id)"
                 " FROM karma WHERE target_id=?", (str(user_id),)).fetchone()
         return {"score": row[0], "voters": row[1]}
+
+    def karma_vote(self, voter_id, target_id, delta):
+        """record one vote, return the target's new score.
+        anti-farm (pair cooldown, no self-vote) is dispatch's job."""
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO karma(voter_id,target_id,delta,at)"
+                " VALUES (?,?,?,?)",
+                (str(voter_id), str(target_id), int(delta),
+                 int(time.time())))
+            row = self.db.execute(
+                "SELECT COALESCE(SUM(delta),0) FROM karma"
+                " WHERE target_id=?", (str(target_id),)).fetchone()
+            self.db.commit()
+        return row[0]
+
+    def karma_count(self):
+        with self._lock:
+            return self.db.execute(
+                "SELECT COUNT(*) FROM karma").fetchone()[0]
 
     def url_random(self, rng=None):
         rng = rng or random
@@ -379,6 +406,9 @@ class Store:
         return {"url": row[0], "channel_id": row[1], "seen_count": row[2]}
 
     def url_record(self, url, channel_id, poster_id):
+        """dedupe per (url, channel), first-seen kept, seen-count
+        bumped (§7.3). shared store: mu records, tacitus queries
+        rand/find/list over the seam in phase 5."""
         with self._lock:
             self.db.execute(
                 "INSERT INTO urls(url,channel_id,poster_id,first_seen)"
@@ -386,6 +416,39 @@ class Store:
                 " DO UPDATE SET seen_count=seen_count+1",
                 (url, str(channel_id), str(poster_id), int(time.time())))
             self.db.commit()
+
+    def url_count(self):
+        with self._lock:
+            return self.db.execute(
+                "SELECT COUNT(*) FROM urls").fetchone()[0]
+
+    def url_find(self, query, limit=5):
+        """substring find for the phase-5 tacitus query seam;
+        returns (rows, total) so callers can do ≤5-inline-else-more."""
+        like = "%" + (query or "").replace("%", "\\%") \
+            .replace("_", "\\_") + "%"
+        with self._lock:
+            total = self.db.execute(
+                "SELECT COUNT(*) FROM urls WHERE url LIKE ? ESCAPE '\\'",
+                (like,)).fetchone()[0]
+            rows = self.db.execute(
+                "SELECT url, channel_id, seen_count, first_seen FROM urls"
+                " WHERE url LIKE ? ESCAPE '\\'"
+                " ORDER BY first_seen DESC LIMIT ?",
+                (like, int(limit))).fetchall()
+        return ([{"url": r[0], "channel_id": r[1], "seen_count": r[2],
+                  "first_seen": r[3]} for r in rows], total)
+
+    def url_list(self, limit=5):
+        with self._lock:
+            total = self.db.execute(
+                "SELECT COUNT(*) FROM urls").fetchone()[0]
+            rows = self.db.execute(
+                "SELECT url, channel_id, seen_count, first_seen FROM urls"
+                " ORDER BY first_seen DESC LIMIT ?",
+                (int(limit),)).fetchall()
+        return ([{"url": r[0], "channel_id": r[1], "seen_count": r[2],
+                  "first_seen": r[3]} for r in rows], total)
 
     # -- art captures / hidden ---------------------------------------
     def art_capture_save(self, name, content, author_id, author_name):
