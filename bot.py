@@ -52,6 +52,16 @@ slash commands:
     the opacity after it is the fade amount, default `normal 1.0`.
     `blend` is the preferred word for it, `fade` means the same thing.
 
+  /ransom text:<words> [artist:<name>] [seed:<int>]
+    audio ransom note: splices the sentence out of other artists'
+    stems via the ransom service (RANSOM_API_URL + service token).
+    reply is a discord voice-message bubble (ogg/opus + waveform)
+    when conversion works, plain wav attachment otherwise. words
+    the corpus cannot say are skipped in the audio and named in
+    the reply. guild-restricted by default (RANSOM_GUILD_ONLY=1 +
+    RANSOM_GUILD_ID); set RANSOM_GUILD_ONLY=0 to open it everywhere
+    mu is, like /glitch.
+
 config, all from the environment, nothing hardcoded:
   DISCORD_TOKEN   — bot token, required. never log it, never write it to a file.
   GIGGLE_API_URL  — e.g. http://127.0.0.1:8000, default that.
@@ -62,12 +72,16 @@ config, all from the environment, nothing hardcoded:
 run:  DISCORD_TOKEN=... GIGGLE_API_URL=http://127.0.0.1:8000 python bot.py
 """
 
+import asyncio
+import base64
 import difflib
 import io
 import json
 import os
+import struct
 import sys
 import time
+import wave
 import urllib.parse
 from pathlib import Path
 
@@ -81,6 +95,15 @@ DEFAULT_SEED = 343
 API_URL = os.environ.get("GIGGLE_API_URL", "http://127.0.0.1:8000").rstrip("/")
 API_TOKEN = os.environ.get("GIGGLE_API_TOKEN")  # may be empty; never log it
 GUILD_ID = os.environ.get("DISCORD_GUILD_ID")
+RANSOM_API_URL = os.environ.get(
+    "RANSOM_API_URL", "https://ransom.casuconsulto.click").rstrip("/")
+RANSOM_SERVICE_TOKEN = os.environ.get("RANSOM_SERVICE_TOKEN", "")
+# fail-closed: /ransom only answers in RANSOM_GUILD_ID unless oz
+# flips RANSOM_GUILD_ONLY=0. the corpus is private_only on the web
+# (passcode), so global-by-default would quietly make it a public
+# jukebox in every server mu joins.
+RANSOM_GUILD_ONLY = os.environ.get("RANSOM_GUILD_ONLY", "1") != "0"
+RANSOM_GUILD_ID = os.environ.get("RANSOM_GUILD_ID", "")
 
 
 def _headers():
@@ -1359,6 +1382,184 @@ async def on_message(message: discord.Message):
         )
     else:
         await message.channel.send(reply + "\n(preview render failed — the dsl above is still the current one)")
+
+
+
+# ---------- /ransom ----------
+
+RANSOM_MAX_CHARS = 280
+RANSOM_COOLDOWN_S = 10.0
+_ransom_last: dict[int, float] = {}
+
+
+def _ransom_allowed(guild_id: int | None) -> bool:
+    if not RANSOM_GUILD_ONLY:
+        return True
+    return bool(RANSOM_GUILD_ID) and str(guild_id or "") == RANSOM_GUILD_ID
+
+
+def _ransom_cooldown_left(user_id: int, now: float | None = None) -> float:
+    now = time.time() if now is None else now
+    left = RANSOM_COOLDOWN_S - (now - _ransom_last.get(user_id, 0.0))
+    return max(0.0, left)
+
+
+def _ransom_waveform(wav_bytes: bytes, points: int = 64) -> str:
+    """discord voice-message waveform: base64 of per-bucket peak
+    amplitudes, each a byte 0-255. computed from the wav itself so
+    the bubble shows the real shape, not a fake flat line."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes)) as w:
+            frames = w.readframes(w.getnframes())
+            width, channels = w.getsampwidth(), w.getnchannels()
+    except Exception:
+        return base64.b64encode(bytes([128] * points)).decode()
+    if width != 2 or not frames:
+        return base64.b64encode(bytes([128] * points)).decode()
+    samples = struct.unpack(f"<{len(frames) // 2}h", frames)
+    if channels > 1:
+        samples = samples[::channels]
+    bucket = max(1, len(samples) // points)
+    peaks = []
+    for i in range(points):
+        chunk = samples[i * bucket:(i + 1) * bucket] or (0,)
+        peaks.append(min(255, int(255 * max(abs(s) for s in chunk) / 32768)))
+    return base64.b64encode(bytes(peaks)).decode()
+
+
+def _ransom_note(payload: dict) -> str:
+    said, total = payload.get("said", "?"), payload.get("total", "?")
+    note = f"ransom note — {said}/{total} words spliced"
+    skipped = payload.get("skipped") or []
+    if skipped:
+        note += ("\ncorpus can't say: "
+                 + ", ".join(f"`{w}`" for w in skipped)
+                 + " (skipped in the audio)")
+    return note
+
+
+async def _ransom_to_ogg(wav_bytes: bytes) -> bytes | None:
+    """wav -> ogg/opus for the voice-message bubble. None on any
+    failure; caller falls back to the plain wav attachment, which
+    discord also plays inline."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-v", "error", "-i", "pipe:0",
+            "-c:a", "libopus", "-b:a", "64k", "-f", "ogg", "pipe:1",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(wav_bytes), 30)
+        return out if proc.returncode == 0 and out else None
+    except Exception:
+        return None
+
+
+async def _send_voice_message(interaction, ogg: bytes, filename: str,
+                              duration_s: float, waveform: str) -> bool:
+    """post the followup as a discord voice message (flag 8192).
+    discord.py has no surface for duration/waveform, so this goes
+    through the interaction webhook directly. False -> caller
+    falls back to a plain attachment."""
+    app_id = interaction.application_id
+    url = (f"https://discord.com/api/v10/webhooks/{app_id}/"
+           f"{interaction.token}")
+    payload = {
+        "flags": 8192,  # IS_VOICE_MESSAGE
+        "attachments": [{
+            "id": 0, "filename": filename,
+            "duration_secs": max(0.1, float(duration_s or 0.1)),
+            "waveform": waveform,
+        }],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
+            r = await client.post(
+                url, data={"payload_json": json.dumps(payload)},
+                files={"files[0]": (filename, ogg, "audio/ogg")})
+        return r.status_code in (200, 201, 204)
+    except Exception:
+        return False
+
+
+@bot.tree.command(name="ransom",
+                  description="splice a sentence out of other artists' stems — audio ransom note")
+@app_commands.describe(
+    text="the sentence to splice together, word by word",
+    artist="bias word picks toward this artist (optional)",
+    seed="seed for word choices — same text + seed = same note",
+)
+async def ransom_cmd(interaction: discord.Interaction, text: str,
+                     artist: str | None = None, seed: int = 0):
+    if not _ransom_allowed(interaction.guild_id):
+        await interaction.response.send_message(
+            "ransom notes only happen in the casuconsulto.click server "
+            "for now.", ephemeral=True)
+        return
+    text = (text or "").strip()
+    if not text:
+        await interaction.response.send_message(
+            "give me words to splice — e.g. `/ransom text:we have your "
+            "attention`", ephemeral=True)
+        return
+    if len(text) > RANSOM_MAX_CHARS:
+        await interaction.response.send_message(
+            f"too long — {RANSOM_MAX_CHARS} characters max per note.",
+            ephemeral=True)
+        return
+    left = _ransom_cooldown_left(interaction.user.id)
+    if left > 0:
+        await interaction.response.send_message(
+            f"one note at a time — {left:.0f}s cooldown.", ephemeral=True)
+        return
+    if not RANSOM_SERVICE_TOKEN:
+        await interaction.response.send_message(
+            "ransom is not wired up on this bot yet (no service token).",
+            ephemeral=True)
+        return
+    _ransom_last[interaction.user.id] = time.time()
+    await interaction.response.defer()
+    headers = {"X-Ransom-Service-Token": RANSOM_SERVICE_TOKEN}
+    body = {"text": text, "seed": seed}
+    if artist:
+        body["artist"] = artist.strip()[:64]
+    try:
+        async with httpx.AsyncClient(timeout=90, trust_env=False) as client:
+            r = await client.post(f"{RANSOM_API_URL}/api/say",
+                                  json=body, headers=headers)
+            if r.status_code != 200:
+                await interaction.followup.send(
+                    f"ransom failed: {_api_error(r)}", ephemeral=True)
+                return
+            payload = r.json()
+            audio_url = payload.get("audio_url") or ""
+            ar = await client.get(f"{RANSOM_API_URL}{audio_url}",
+                                  headers=headers)
+            if ar.status_code != 200:
+                await interaction.followup.send(
+                    "rendered, but fetching the audio failed "
+                    f"(http {ar.status_code}).", ephemeral=True)
+                return
+            wav_bytes = ar.content
+    except Exception as e:
+        await interaction.followup.send(
+            f"could not reach the ransom service: {e}", ephemeral=True)
+        return
+
+    stem = Path(audio_url).stem or "note"
+    note = _ransom_note(payload)
+    ogg = await _ransom_to_ogg(wav_bytes)
+    if ogg and await _send_voice_message(
+            interaction, ogg, f"ransom-{stem}.ogg",
+            payload.get("duration_s") or 0.1,
+            _ransom_waveform(wav_bytes)):
+        # voice bubbles carry no text; the coverage note rides after
+        await interaction.followup.send(note)
+        return
+    await interaction.followup.send(
+        content=note,
+        file=discord.File(io.BytesIO(wav_bytes),
+                          filename=f"ransom-{stem}.wav"))
 
 
 def main():
