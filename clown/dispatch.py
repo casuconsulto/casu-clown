@@ -10,17 +10,18 @@ to Ctx and sends Reply back. phase 2 scope per TCP-MIRROR-SPEC §8.1
 + §12: markov/chainsaw, arith, excuse/success manual + .add +
 good/bad bot (§7.2 first wiring), barf, helo, fortune/cowsay/
 toilet, art play/search/info/capture, score read, url rand, help/
-plug/status, ignore/unignore, github. triggers/karma-voting/s///
-live-training listeners are phase 3; ai participant phase 4;
-tacitus operator mirror phase 5. training itself is implemented
-(store.train_message) and wired in bot.py under §6.2 scope so the
-§6.6 notice is true the day it posts.
+plug/status, ignore/unignore, github. phase 3 (§8.3, §12):
+passive trigger table, karma voting, s/// + tr/// over the
+in-memory recent-visible cache, url recording into the shared
+store, live training under §6.2 with opt-out enforced in every
+listener. ai participant phase 4; tacitus operator mirror phase 5.
 """
 
 import difflib
 import random
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from . import arith as arith_mod
@@ -30,6 +31,7 @@ from . import flavor as flavor_mod
 from . import markov as markov_mod
 from . import toilet as toilet_mod
 from . import command_table
+from . import passive
 from . import unixfun
 
 MEMBER_ROLES = {"member", "artist", "mod", "admin"}
@@ -52,6 +54,9 @@ class Ctx:
     is_owner: bool = False
     recent_speakers: list = field(default_factory=list)
     resolve_user: object = None  # callable(name) -> (id, name) | None
+    # mention id -> display name, pre-resolved by the surface for
+    # karma (member check needs a rest fetch sometimes, §8.3)
+    mentioned_members: dict = field(default_factory=dict)
 
     @property
     def is_member(self):
@@ -110,7 +115,7 @@ def is_listening_channel(**kwargs):
 
 class Engine:
     def __init__(self, store, art_db=None, toilet=None, cache_dir=None,
-                 guild_id=None, rng=None, fetcher=None):
+                 guild_id=None, rng=None, fetcher=None, five_dir=None):
         self.store = store
         self.art_db = art_db
         self.toilet = toilet or toilet_mod.Toilet(None)
@@ -121,6 +126,11 @@ class Engine:
         self.markov = markov_mod.Markov(store, rng=self.rng)
         self.capture_sessions = {}  # user_id -> {name, channel_id, lines, started}
         self._arith_clear_pending = {}  # user_id -> (scope, expires)
+        self.five_dir = five_dir
+        # recent-visible cache for s/// (§6.4): last 30 public
+        # messages per channel, memory only, gone on restart.
+        # channel_id -> deque of {id, author_id, author_name, text}
+        self.recent = {}
 
     def autocomplete(self, source, query):
         """slash tab-completion sources declared in the command
@@ -175,11 +185,6 @@ class Engine:
             return self.run_verb(ctx, "unignore", "")
         if lowered in ("mu status",):
             return self.run_verb(ctx, "status", "")
-        # good/bad bot (§7.2 first wiring, phase 2)
-        if re.search(r"\bgood bot\b", lowered):
-            return self._good_bad(ctx, "success")
-        if re.search(r"\bbad bot\b", lowered):
-            return self._good_bad(ctx, "excuse")
         verb = args = None
         if raw.startswith(":"):
             body = raw[1:]
@@ -204,15 +209,6 @@ class Engine:
         return self.run_verb(ctx, canonical, args,
                              force_global=verb.startswith("arith.global"))
 
-    def _good_bad(self, ctx, kind):
-        left = self.store.cooldown_left(
-            f"pattern:{kind}bot:{ctx.channel_id}", 5)
-        if left > 0:
-            return None
-        phrase = (self._success(ctx, "good bot") if kind == "success"
-                  else self._excuse(ctx, "bad bot"))
-        return Reply(phrase)
-
     def _unknown_verb(self, ctx, verb):
         if not re.fullmatch(r"[a-z][a-z0-9._-]*", verb):
             return None
@@ -228,6 +224,211 @@ class Engine:
             return Reply(f"unknown verb `:{verb}` — did you mean "
                          f"`:{close[0]}`? (`:help` lists them)")
         return Reply(f"unknown verb `:{verb}` — `:help` lists them")
+
+    # -- passive surface (phase 3, §8.3) ------------------------------
+    @staticmethod
+    def is_syntax(text):
+        """command/karma/regice-shaped: never trains, never enters
+        the recent cache, urls in it are not recorded. plain chat
+        that merely contains a trigger word still trains (§6.2)."""
+        raw = (text or "").strip()
+        if re.match(r"^:[a-z][a-z0-9._-]*(\s|$)", raw, re.I):
+            return True
+        if passive.parse_karma(raw) or passive.parse_regice(raw):
+            return True
+        return False
+
+    def cache_message(self, ctx, text, message_id=None):
+        """recent-visible cache (§6.4). caller enforces listening
+        channel + human + not opted out + not syntax."""
+        body = (text or "").strip()
+        if not body:
+            return
+        bucket = self.recent.setdefault(
+            ctx.channel_id, deque(maxlen=30))
+        bucket.append({"id": message_id, "author_id": ctx.user_id,
+                       "author_name": ctx.user_name,
+                       "text": body[:2000]})
+
+    def forget_message(self, channel_id, message_id):
+        """delete event removes the message from the cache (§3.3);
+        aggregates cannot be unmixed, raw text can be forgotten."""
+        bucket = self.recent.get(channel_id)
+        if not bucket:
+            return False
+        kept = [entry for entry in bucket
+                if entry["id"] != message_id]
+        removed = len(kept) != len(bucket)
+        if removed:
+            self.recent[channel_id] = deque(kept, maxlen=30)
+        return removed
+
+    def edit_cached_message(self, channel_id, message_id, text):
+        bucket = self.recent.get(channel_id)
+        if not bucket:
+            return False
+        for entry in bucket:
+            if entry["id"] == message_id:
+                entry["text"] = (text or "").strip()[:2000]
+                return True
+        return False
+
+    def listen(self, ctx, text, message_id=None):
+        """the listening gate in one place (§3.2, §6.2, §6.6):
+        cache + url recording + training for one plain-chat
+        message. caller enforces guild + listening channel +
+        human; syntax and opted-out authors are refused here so
+        every listener inherits the same refusal. returns a
+        report dict (also the selftest's proof surface)."""
+        report = {"cached": False, "urls": 0, "trained": False,
+                  "opted_out": False, "syntax": False}
+        if not (text or "").strip():
+            return report
+        if self.is_syntax(text):
+            report["syntax"] = True
+            return report
+        if self.store.is_opted_out(ctx.user_id):
+            report["opted_out"] = True
+            return report
+        self.cache_message(ctx, text, message_id=message_id)
+        report["cached"] = True
+        report["urls"] = self.record_urls(ctx, text)
+        report["trained"] = self.store.train_message(
+            text, ctx.channel_id)
+        return report
+
+    def record_urls(self, ctx, text):
+        """url recording (§7.3): http/https from public channels
+        into the shared store. caller enforces listening + human +
+        not opted out (§6.6) + not syntax. returns count."""
+        urls = passive.extract_urls(text)
+        for url in urls:
+            self.store.url_record(url, ctx.channel_id, ctx.user_id)
+        if urls:
+            self.store.log_event(
+                "url", f"recorded={len(urls)} c={ctx.channel_id}")
+        return len(urls)
+
+    def handle_passive(self, ctx, text):
+        """triggers + karma + regices, first match wins (§8.3).
+        caller enforces guild + listening channel + human.
+        returns Reply or None; karma is usually silent (ack only
+        on a multiple-of-10 crossing)."""
+        raw = (text or "").strip()
+        if not raw:
+            return None
+        regice = passive.parse_regice(raw)
+        if regice:
+            return self._regice(ctx, regice)
+        karma = passive.parse_karma(raw)
+        if karma:
+            return self._karma(ctx, karma)
+        trigger = passive.match_trigger(raw)
+        if trigger:
+            return self._trigger(ctx, trigger)
+        return None
+
+    def _trigger(self, ctx, trigger):
+        name, response, cooldown = trigger
+        left = self.store.cooldown_left(
+            f"pattern:{name}:{ctx.channel_id}", cooldown)
+        if left > 0:
+            return None
+        self.store.log_event("trigger",
+                             f"{name} c={ctx.channel_id}")
+        if response == "success":
+            return Reply(self._success(ctx, "good bot"))
+        if response == "excuse":
+            return Reply(self._excuse(ctx, "bad bot"))
+        if response == "five":
+            return self._five(ctx)
+        return Reply(response)
+
+    def _five(self, ctx):
+        banner = passive.five_banner(self.five_dir, self.rng)
+        if banner is None:
+            return Reply("5")
+        name, text = banner
+        plain = art_mod.strip_codes(text)
+        if len(plain) <= 1800 and not art_mod.has_color(text):
+            return Reply(f"```\n{plain}\n```")
+        try:
+            png, scaled = art_mod.render_png(
+                text, cache_dir=self.cache_dir)
+        except ValueError:
+            return Reply("5")
+        caption = f"5 · {name}"
+        if scaled:
+            caption += " · scaled down to fit"
+        return Reply(caption, file_bytes=png, file_name="5ive.png")
+
+    def _karma(self, ctx, karma):
+        kind, target, delta = karma
+        if kind == "mention":
+            target_id = target
+            target_name = ctx.mentioned_members.get(target_id)
+            if target_name is None:
+                return None  # not a guild member (§8.3), silent
+        else:
+            if not ctx.resolve_user:
+                return None
+            resolved = ctx.resolve_user(target)
+            if not resolved:
+                return None  # prefix names nobody present, silent
+            target_id, target_name = resolved
+        if str(target_id) == str(ctx.user_id):
+            return None  # no self-vote (anti-farm divergence, §8.3)
+        left = self.store.cooldown_left(
+            f"karma:{ctx.user_id}:{target_id}", 60)
+        if left > 0:
+            return None  # 60s per voter→target pair, silent
+        score = self.store.karma_vote(ctx.user_id, target_id, delta)
+        self.store.log_event(
+            "karma", f"v={ctx.user_id} t={target_id} d={delta} "
+                     f"score={score}")
+        if score != 0 and score % 10 == 0:
+            return Reply(f"{target_name}: score {score}")
+        return None
+
+    def _regice(self, ctx, regice):
+        kind, first, second, flags = regice
+        left = self.store.cooldown_left(
+            f"regice:{ctx.channel_id}", 10)
+        if left > 0:
+            return None
+        bucket = list(self.recent.get(ctx.channel_id, ()))
+        if not bucket:
+            return None
+        newest_first = list(reversed(bucket))
+        if kind == "s":
+            result = passive.substitute_timed(
+                first, second, flags,
+                [entry["text"] for entry in newest_first])
+            if result is None:
+                return None
+            if result[0] in ("error", "timeout"):
+                reason = ("that regex took too long, refused"
+                          if result[0] == "timeout"
+                          else f"bad regex: {result[1]}")
+                return Reply(f"{ctx.user_name}: {reason}.",
+                             ephemeral=True)
+            index, rewritten = result
+            entry = newest_first[index]
+        else:
+            entry = rewritten = None
+            for candidate in newest_first:
+                rewritten = passive.apply_transliterate(
+                    first, second, flags, candidate["text"])
+                if rewritten is not None:
+                    entry = candidate
+                    break
+            if entry is None:
+                return None
+        self.store.log_event("regice",
+                             f"{kind} c={ctx.channel_id}")
+        text = (f"what {entry['author_name']} *meant* to say was: "
+                f"{entry['author_name']} {rewritten}")
+        return Reply(text[:1900])
 
     # -- verb runner --------------------------------------------------
     def run_verb(self, ctx, verb, args='', force_global=False,
@@ -479,13 +680,15 @@ class Engine:
                 return Reply(f"{ctx.user_name}: mention who: :score @user")
         result = self.store.karma_score(target_id)
         return Reply(f"{target_name}: score {result['score']} "
-                     f"({result['voters']} voter(s); voting lands phase 3)")
+                     f"({result['voters']} voter(s); `name++` / "
+                     "`name--` to vote)")
 
     def _verb_url(self, ctx, _params):
         row = self.store.url_random(rng=self.rng)
         if row is None:
             return Reply(f"{ctx.user_name}: {self._excuse(ctx, ':url')} "
-                         "(no urls recorded yet — recording lands phase 3)")
+                         "(no urls recorded yet — post one in a "
+                         "public channel)")
         return Reply(f"{row['url']} (seen in <#{row['channel_id']}>, "
                      f"{row['seen_count']}x)")
 
@@ -847,7 +1050,9 @@ class Engine:
             f"success={flavor.get('success', 0)}) · unixfun ✓ "
             f"({fonts} fonts) · artism "
             f"{'✓ (' + str(art_count) + ' pieces)' if art_count else '✗ (archive missing)'}"
-            " · triggers/karma/s/// phase 3 · ai participant phase 4")
+            f" · triggers ✓ · karma ✓ ({self.store.karma_count()} "
+            f"votes) · regices ✓ · urls ✓ ({self.store.url_count()} "
+            "recorded) · ai participant phase 4")
 
     def status_text(self, ctx, intent_ok=True):
         markov_stats = self.store.markov_stats()
@@ -866,6 +1071,9 @@ class Engine:
                          f"messages={row['messages']}")
         lines.append(f"  art archive: {art_count} pieces (tcpbot-seed) + "
                      f"{len(self.store.art_capture_names())} discord captures")
+        lines.append(f"  passive: triggers/karma/regices live · "
+                     f"{self.store.karma_count()} karma votes · "
+                     f"{self.store.url_count()} urls recorded")
         lines.append("  ai participant: not built yet (phase 4), no rooms awake")
         lines.append(f"  you: {'opted out of training' if self.store.is_opted_out(ctx.user_id) else 'training on your public messages (mu ignore me to opt out)'}")
         return "\n".join(lines)

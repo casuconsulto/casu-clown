@@ -181,7 +181,7 @@ COMMANDS = [
             slash_path=("art", "cancel")),
     Command("art.status", "capture session state",
             slash_path=("art", "status")),
-    Command("score", "karma total (voting lands phase 3)",
+    Command("score", "karma total (vote with name++/name--)",
             params=(_p("user", type="user", rest=True,
                        help="whose score"),),
             cooldown_user=10, slash_path=("score",)),
@@ -406,13 +406,20 @@ def normalize_slash_params(command, raw):
 
 
 def help_lines():
+    # passive + opt-out lines ride at the top: the verb list is
+    # long enough that a footer would truncate away in discord.
     lines = ["mu clown verbs — keyword `:verb` and slash `/mu …` "
-             "are the same table (casuconsulto.click only):"]
+             "are the same table (casuconsulto.click only):",
+             "passive, in public channels: `h` `same` `hi` "
+             "`the` all-5s `good bot` `bad bot` `queed squad` "
+             "`re%`, `name++` / `name--` karma, "
+             "`s/old/new/` + `tr/a/b/` rewrites of recent "
+             "messages, urls recorded for `:url`.",
+             "`mu ignore me` opts out of training + url "
+             "recording."]
     for command in COMMANDS:
         slash = f" · `{command.slash_usage}`" if command.slash_path else ""
         lines.append(f"`{command.usage}`{slash} — {command.desc}")
-    lines.append("`good bot` / `bad bot` also work. "
-                 "`mu ignore me` opts out of training.")
     return lines
 
 
