@@ -97,7 +97,7 @@ config, all from the environment, nothing hardcoded:
 - `DSL-CHEAT-SHEET.md` — vendored cheat sheet (offline fallback)
 - `systemd/gigglebitch-discord.service` — draft unit for the box
 
-## mu clown half (tcpbot mirror, phases 2–3)
+## mu clown half (tcpbot mirror, phases 2–4)
 
 `clown/` mirrors tcpbot/[0]'s fun side into mu, guild-gated
 fail-closed to casuconsulto.click (`MU_CLOWN_GUILD_ID`; unset = off).
@@ -139,6 +139,25 @@ rand recall), and live markov/arith training behind one listening
 gate: syntax (commands/karma/regices) and opted-out authors never
 train, cache, or record urls; capture pastes never train.
 
+phase 4 ai participant (§10): mu as a live conversational
+participant, **off by default, enabled per room** by mod/admin
+(`/mu ai room state:on|off`, keyword `mu ai on|off`; absurdity
+0–3 per room via `/mu ai absurd`, default 2). public listening
+channels only — back room/mod/feed/private/dm never eligible.
+cheap layered speak gate (hard rules → heuristics → markov
+surprise/overlap → smallest-model classify on borderline only),
+every decision reason-logged (`/mu ai why`, keyword `mu why`;
+`/mu ai stats` mod). budget/cooldowns gate **unprompted** speech
+only (12/hr/room, 60/hr server, 90s room cooldown, never two
+unprompted in a row; daily token cap default 200k, fail-closed;
+owner/admin exempt from all mu cooldowns — oz dec 14). persona:
+absurd alien-grammar 無, brief, lowercase. model picker
+`/mu ai model` (groq catalog; classifier pinned
+`llama-3.1-8b-instant`, generation default `openai/gpt-oss-20b`).
+kill switches: per-room off, `/mu ai room state:kill`,
+`MU_AI_ENABLED=0`. context is the last ≤20 public messages in
+that room, memory only.
+
 tests: `python3 test_clown_core.py`, `test_clown_unixfun.py`,
 `test_clown_art.py`, `test_clown_dispatch.py`, `test_clown_table.py`,
-`test_clown_passive.py`.
+`test_clown_passive.py`, `test_clown_fonts.py`, `test_clown_ai.py`.

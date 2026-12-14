@@ -200,6 +200,30 @@ COMMANDS = [
             cooldown_user=60, slash_path=("unignore",)),
     Command("github", "tcpbot + casu repos", aliases=("bot.github",),
             cooldown_user=0, cooldown_channel=60),
+    # ai participant (phase 4, §10): per-room opt-in, off default.
+    # mutating states are mod-gated in the handler (status is not).
+    Command("ai", "ai participant in this room: on|off|status|kill",
+            params=(_p("state", type="choice",
+                       choices=("on", "off", "status", "kill"),
+                       help="on/off/status/kill (mod for on/off/kill)"),),
+            cooldown_user=0, phase=4, slash_path=("ai", "room")),
+    Command("ai.absurd", "ai absurdity dial 0-3 for this room (mod)",
+            params=(_p("level", type="int", required=True,
+                       choices=("0", "1", "2", "3"),
+                       help="0 almost straight .. 3 full off-axis"),),
+            gate="mod", cooldown_user=0, phase=4,
+            slash_path=("ai", "absurd")),
+    Command("ai.stats", "ai gate stats: speak rate, layers, budget (mod)",
+            gate="mod", cooldown_user=0, phase=4,
+            slash_path=("ai", "stats")),
+    Command("ai.model", "ai generation model picker (mod to set)",
+            params=(_p("model", type="model", autocomplete="model",
+                       rest=True, help="model id, or default"),),
+            cooldown_user=0, phase=4, slash_path=("ai", "model")),
+    # why nests under ai: discord caps a slash group at 25
+    # children and mu is full (keyword `mu why` still works)
+    Command("why", "why mu spoke or stayed silent last in this room",
+            cooldown_user=5, phase=4, slash_path=("ai", "why")),
 ]
 
 # tacitus operator mirror — declared now, built phase 5 (§9). same

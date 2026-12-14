@@ -30,6 +30,7 @@ from . import chainsaw as chainsaw_mod
 from . import flavor as flavor_mod
 from . import markov as markov_mod
 from . import toilet as toilet_mod
+from . import ai_participant
 from . import command_table
 from . import passive
 from . import unixfun
@@ -57,6 +58,10 @@ class Ctx:
     # mention id -> display name, pre-resolved by the surface for
     # karma (member check needs a rest fetch sometimes, §8.3)
     mentioned_members: dict = field(default_factory=dict)
+    # channel eligibility computed by the surface (§3.2): public +
+    # listening (feed/back-room/private are never ai-eligible)
+    channel_public: bool = False
+    channel_listening: bool = False
 
     @property
     def exempt(self):
@@ -93,6 +98,9 @@ class Reply:
     file_bytes: bytes | None = None
     file_name: str | None = None
     ephemeral: bool = False
+    # ai room enable/disable: surface applies the topic marker
+    # (§10.1 visible state) after sending the announcement
+    ai_room_change: dict | None = None
 
 
 # one command table (clown/command_table.py) drives keyword + slash
@@ -127,7 +135,8 @@ def is_listening_channel(**kwargs):
 
 class Engine:
     def __init__(self, store, art_db=None, toilet=None, cache_dir=None,
-                 guild_id=None, rng=None, fetcher=None, five_dir=None):
+                 guild_id=None, rng=None, fetcher=None, five_dir=None,
+                 ai_provider=None, ai_catalog=None, ai_env=None):
         self.store = store
         self.art_db = art_db
         self.toilet = toilet or toilet_mod.Toilet(None)
@@ -139,6 +148,9 @@ class Engine:
         self.capture_sessions = {}  # user_id -> {name, channel_id, lines, started}
         self._arith_clear_pending = {}  # user_id -> (scope, expires)
         self.five_dir = five_dir
+        self.participant = ai_participant.Participant(
+            store, provider=ai_provider, catalog=ai_catalog,
+            rng=self.rng, env=ai_env)
         # recent-visible cache for s/// (§6.4): last 30 public
         # messages per channel, memory only, gone on restart.
         # channel_id -> deque of {id, author_id, author_name, text}
@@ -147,8 +159,7 @@ class Engine:
     def autocomplete(self, source, query):
         """slash tab-completion sources declared in the command
         table: art names, toilet fonts, filters/palettes, verbs.
-        model is declared for phase 4/5 and completes empty until
-        a model catalog is wired."""
+        model completes from the ai provider catalog (phase 4)."""
         query = (query or "").lower()
         if source == "art":
             names = []
@@ -161,6 +172,8 @@ class Engine:
             names = toilet_mod.available_filters()
         elif source == "verb":
             names = sorted(list(VERBS) + list(ALIASES))
+        elif source == "model":
+            names = self.participant.catalog()
         else:
             return []
         matched = [n for n in names if query in n.lower()]
@@ -197,6 +210,13 @@ class Engine:
             return self.run_verb(ctx, "unignore", "")
         if lowered in ("mu status",):
             return self.run_verb(ctx, "status", "")
+        if lowered in ("mu why",):
+            return self.run_verb(ctx, "why", "")
+        ai_match = re.match(
+            r"^mu ai (absurd|stats|model)\b\s*(.*)$", lowered)
+        if ai_match:
+            return self.run_verb(ctx, "ai." + ai_match.group(1),
+                                 ai_match.group(2))
         verb = args = None
         if raw.startswith(":"):
             body = raw[1:]
@@ -1122,7 +1142,7 @@ class Engine:
             f"{'✓ (' + str(art_count) + ' pieces)' if art_count else '✗ (archive missing)'}"
             f" · triggers ✓ · karma ✓ ({self.store.karma_count()} "
             f"votes) · regices ✓ · urls ✓ ({self.store.url_count()} "
-            "recorded) · ai participant phase 4")
+            "recorded) · " + self.participant.status_line())
 
     def status_text(self, ctx, intent_ok=True):
         markov_stats = self.store.markov_stats()
@@ -1144,9 +1164,135 @@ class Engine:
         lines.append(f"  passive: triggers/karma/regices live · "
                      f"{self.store.karma_count()} karma votes · "
                      f"{self.store.url_count()} urls recorded")
-        lines.append("  ai participant: not built yet (phase 4), no rooms awake")
+        lines.append("  " + self.participant.status_line())
         lines.append(f"  you: {'opted out of training' if self.store.is_opted_out(ctx.user_id) else 'training on your public messages (mu ignore me to opt out)'}")
         return "\n".join(lines)
 
     def _verb_status(self, ctx, _params):
         return Reply(self.status_text(ctx))
+
+    # -- ai participant verbs (phase 4, §10) -------------------------
+    def _ai_eligible(self, ctx):
+        return bool(ctx.channel_public and ctx.channel_listening)
+
+    def _verb_ai(self, ctx, params):
+        state = (params.get("state") or "status").lower()
+        room = self.store.ai_room_get(ctx.channel_id)
+        if state == "status":
+            here = ("awake, absurdity " + str(room["absurdity"])
+                    if room and room["enabled"] else "asleep")
+            return Reply(f"mu ai in #{ctx.channel_name}: {here} · "
+                         + self.participant.status_line(),
+                         ephemeral=True)
+        if not ctx.is_mod:
+            return Reply(f"{ctx.user_name}: mod-only verb "
+                         "(ai on/off/kill).", ephemeral=True)
+        if state == "kill":
+            self.store.ai_kill(by=ctx.user_id)
+            return Reply("mu ai: killed everywhere. rooms stay "
+                         "asleep until re-enabled one by one "
+                         "(`/mu ai room state:on`).")
+        if state == "on":
+            if not self._ai_eligible(ctx):
+                return Reply(
+                    f"{ctx.user_name}: mu can't wake here — ai "
+                    "participant only lives in public channels "
+                    "where everyone can view and send (never back "
+                    "room, mod rooms, threads, dms, or feed "
+                    "channels).", ephemeral=True)
+            if not self.participant.enabled:
+                return Reply(f"{ctx.user_name}: mu ai is hard-off "
+                             "(MU_AI_ENABLED=0).", ephemeral=True)
+            self.store.ai_room_set(ctx.channel_id, enabled=True,
+                                   by=ctx.user_id)
+            room = self.store.ai_room_get(ctx.channel_id)
+            return Reply(
+                f"無 mu is awake in here (ai participant, absurdity "
+                f"{room['absurdity']}). it may chime in, mostly it "
+                f"won't. mention it to talk; `/mu ai room state:off` "
+                f"to sleep it, `/mu ai why` (or `mu why`) for its last decision.",
+                ai_room_change={"enabled": True,
+                                "absurdity": room["absurdity"]})
+        if state == "off":
+            self.store.ai_room_set(ctx.channel_id, enabled=False,
+                                   by=ctx.user_id)
+            return Reply("mu ai: asleep in here. 無",
+                         ai_room_change={"enabled": False})
+        return Reply(f"{ctx.user_name}: usage: mu ai on|off|status|kill",
+                     ephemeral=True)
+
+    def _verb_ai_absurd(self, ctx, params):
+        try:
+            level = int(params.get("level"))
+        except (TypeError, ValueError):
+            return Reply(f"{ctx.user_name}: absurdity is 0-3.",
+                         ephemeral=True)
+        self.store.ai_room_set(ctx.channel_id, absurdity=level,
+                               by=ctx.user_id)
+        room = self.store.ai_room_get(ctx.channel_id)
+        change = ({"enabled": True, "absurdity": level}
+                  if room and room["enabled"] else None)
+        return Reply(f"mu ai absurdity in #{ctx.channel_name}: "
+                     f"{level} (0 almost straight .. 3 full "
+                     f"off-axis).", ai_room_change=change)
+
+    def _verb_ai_stats(self, ctx, _params):
+        stats = self.store.ai_gate_stats()
+        layers = " ".join(f"L{k}={v}" for k, v in
+                          sorted(stats["layers"].items()))
+        reasons = ", ".join(f"{r}×{n}" for r, n in
+                            stats["top_reasons"][:5])
+        return Reply(
+            "mu ai gate (24h): "
+            f"{stats['decisions']} decisions, spoke "
+            f"{stats['spoke']} ({stats['prompted']} prompted), "
+            f"layers {layers or 'none'}, classifier rate "
+            f"{stats['classifier_rate']:.1%} (target <5%), "
+            f"speech {stats['speech_lines']} lines/"
+            f"{stats['speech_tokens']} tokens\n"
+            f"  top reasons: {reasons or 'none'}\n"
+            f"  {self.participant.status_line()}",
+            ephemeral=True)
+
+    def _verb_ai_model(self, ctx, params):
+        name = (params.get("model") or "").strip()
+        if not name:
+            catalog = self.participant.catalog()
+            return Reply(
+                f"mu ai model: `{self.participant.model()}` "
+                f"(classifier pinned `{self.participant.classifier_model}`)\n"
+                "available: " + ", ".join(f"`{m}`" for m in catalog[:25]),
+                ephemeral=True)
+        if not ctx.is_mod:
+            return Reply(f"{ctx.user_name}: mod-only to set the "
+                         "model.", ephemeral=True)
+        if name == "default":
+            self.participant.set_model("")
+            return Reply(f"mu ai model: back to default "
+                         f"`{self.participant.model()}`.")
+        catalog = self.participant.catalog()
+        if name not in catalog:
+            close = [m for m in catalog if name.lower() in m.lower()]
+            hint = (" did you mean " + ", ".join(
+                f"`{m}`" for m in close[:5]) + "?") if close else ""
+            return Reply(f"{ctx.user_name}: `{name}` is not in the "
+                         f"endpoint catalog.{hint}", ephemeral=True)
+        self.participant.set_model(name)
+        return Reply(f"mu ai model: `{name}` (classifier stays "
+                     f"`{self.participant.classifier_model}`).")
+
+    def _verb_why(self, ctx, _params):
+        last = self.store.ai_last_gate(ctx.channel_id)
+        if not last:
+            return Reply("mu why: no gate decisions in this room "
+                         "yet (is mu awake here? `/mu ai room "
+                         "state:status`).", ephemeral=True)
+        ago = max(0, int(time.time() - last["at"]))
+        score = (f", score {last['score']:.2f}"
+                 if last["score"] is not None else "")
+        return Reply(
+            f"mu why: last decision {ago}s ago — "
+            f"{'spoke' if last['speak'] else 'silent'}"
+            f"{' (prompted)' if last['prompted'] else ''}, "
+            f"layer {last['layer']}, {last['reason']}{score}.",
+            ephemeral=True)

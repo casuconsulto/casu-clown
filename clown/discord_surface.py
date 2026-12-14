@@ -12,7 +12,9 @@ in public channels of the gated guild. bots never train/trigger.
 import asyncio
 import io
 import os
+import re
 import time
+from collections import deque
 
 import discord
 from discord import app_commands
@@ -42,6 +44,7 @@ SELFTEST_ONLY = os.environ.get("MU_CLOWN_SELFTEST_ONLY", "")
 _engine = None
 _intent_ok = True
 _recent_speakers = {}  # channel_id -> [names]
+_ai_context = {}  # channel_id -> deque[{author,text,is_mu,at}] memory only (§10.5)
 _log = None
 
 
@@ -73,6 +76,7 @@ def _ctx_from_member(user, channel, guild):
     roles = set()
     if isinstance(user, discord.Member):
         roles = {role.name.lower() for role in user.roles}
+    public, listening = _channel_eligibility(channel, guild)
     return dispatch.Ctx(
         user_id=user.id,
         user_name=user.display_name,
@@ -84,6 +88,8 @@ def _ctx_from_member(user, channel, guild):
         recent_speakers=list(_recent_speakers.get(
             channel.id if channel else 0, [])),
         resolve_user=_resolver(guild),
+        channel_public=public,
+        channel_listening=listening,
     )
 
 
@@ -128,6 +134,47 @@ async def _send_reply(channel, reply):
         kwargs["file"] = discord.File(io.BytesIO(reply.file_bytes),
                                       filename=reply.file_name or "mu.txt")
     await channel.send(content=(reply.text or "")[:2000], **kwargs)
+    await _apply_ai_room_change(channel, reply)
+
+
+_AI_TOPIC_RE = re.compile(
+    r"\s*· mu is awake in here \(ai participant, absurdity \d\)"
+    r" — /mu ai off to sleep it")
+
+
+async def _apply_ai_room_change(channel, reply):
+    """§10.1 visible state: topic marker on enable, removed on
+    disable, prior topic text preserved. mu may lack
+    manage-channels; failure logs and the announcement + status
+    still carry the state (tacitus can set the topic)."""
+    change = getattr(reply, "ai_room_change", None)
+    if not change or not isinstance(channel, discord.TextChannel):
+        return
+    topic = _AI_TOPIC_RE.sub("", channel.topic or "").rstrip()
+    if change.get("enabled"):
+        marker = (f"· mu is awake in here (ai participant, "
+                  f"absurdity {change.get('absurdity', 2)}) "
+                  f"— /mu ai off to sleep it")
+        topic = (topic + " " + marker).strip()[:1024]
+    if topic == (channel.topic or ""):
+        return
+    try:
+        await channel.edit(topic=topic or None,
+                           reason="mu ai participant room state")
+    except discord.HTTPException:
+        if _log:
+            _log.exception("ai topic edit failed channel=%s "
+                           "(manage-channels?)", channel.id)
+
+
+def _context_for(channel_id):
+    return list(_ai_context.get(channel_id, ()))
+
+
+def _context_append(channel_id, author, text, is_mu=False):
+    bucket = _ai_context.setdefault(channel_id, deque(maxlen=20))
+    bucket.append({"author": author, "text": (text or "")[:500],
+                   "is_mu": is_mu, "at": time.time()})
 
 
 async def _resolve_karma_mention(message, text):
@@ -148,6 +195,72 @@ async def _resolve_karma_mention(message, text):
     if member.bot:
         return {}
     return {target_id: member.display_name}
+
+
+async def _maybe_participant(eng, message, ctx, text):
+    """ai participant (§10): only in an awake, eligible room.
+    gate+generation run in a thread; typing indicator + human-ish
+    delay before posting; prompted lines reply-thread, unprompted
+    post plain. returns True if mu spoke."""
+    room = eng.store.ai_room_get(message.channel.id)
+    if not room or not room["enabled"]:
+        return False
+    me = message.guild.me
+    mentioned_mu = bool(me and me in message.mentions)
+    mentions_other_bot = any(
+        m.bot and (me is None or m.id != me.id)
+        for m in message.mentions)
+    reply_to_mu = reply_to_anyone = False
+    ref = message.reference
+    if ref is not None and ref.message_id:
+        reply_to_anyone = True
+        target = ref.cached_message
+        if target is None:
+            try:
+                target = await message.channel.fetch_message(
+                    ref.message_id)
+            except discord.HTTPException:
+                target = None
+        reply_to_mu = bool(target and me
+                           and target.author.id == me.id)
+    context = _context_for(message.channel.id)
+    decision = await asyncio.to_thread(
+        eng.participant.consider, ctx, text, context=context,
+        mentioned_mu=mentioned_mu, reply_to_mu=reply_to_mu,
+        reply_to_anyone=reply_to_anyone,
+        mentions_other_bot=mentions_other_bot,
+        has_attachment=bool(message.attachments),
+        is_command=eng.is_syntax(text) or bool(re.match(
+            r"^mu (ai|status|why|ignore|unignore|help|markov|"
+            r"excuse|success|art|toilet|fortune|cowsay|barf|score|"
+            r"url|plug|arith|chainsaw|helo|github)\b",
+            text.strip().lower())),
+        eligible=bool(ctx.channel_public
+                      and ctx.channel_listening))
+    if _log:
+        _log.info("ai gate channel=%s speak=%s prompted=%s %s",
+                  message.channel.id, decision["speak"],
+                  decision["prompted"], decision["reason"])
+    if not decision["speak"] or not decision["text"]:
+        return False
+    try:
+        async with message.channel.typing():
+            await asyncio.sleep(
+                eng.participant.typing_delay(decision["text"]))
+        kwargs = {"allowed_mentions": discord.AllowedMentions.none()}
+        if decision["prompted"]:
+            kwargs["reference"] = message
+            kwargs["mention_author"] = False
+        await message.channel.send(
+            content=decision["text"][:2000], **kwargs)
+    except discord.HTTPException:
+        if _log:
+            _log.exception("ai participant send failed channel=%s",
+                           message.channel.id)
+        return False
+    _context_append(message.channel.id, "mu", decision["text"],
+                    is_mu=True)
+    return True
 
 
 async def handle_message(message):
@@ -174,6 +287,8 @@ async def handle_message(message):
         return False
     ctx = _ctx_from_member(message.author, message.channel, message.guild)
     text = message.content or ""
+    if listening:
+        eng.participant.note_human(message.channel.id)
     # art capture consumes the capturer's pastes whole: no passive,
     # no training on ansi art, no cache, no url recording.
     if listening and eng.capture_message(ctx, text):
@@ -182,6 +297,13 @@ async def handle_message(message):
     if reply is not None:
         try:
             await _send_reply(message.channel, reply)
+            eng.participant.note_mu_spoke(message.channel.id,
+                                          prompted=True)
+            if listening:
+                _context_append(message.channel.id,
+                                message.author.display_name, text)
+                _context_append(message.channel.id, "mu",
+                                reply.text, is_mu=True)
         except discord.HTTPException:
             if _log:
                 _log.exception("clown reply send failed channel=%s",
@@ -196,10 +318,26 @@ async def handle_message(message):
     if reply is not None:
         try:
             await _send_reply(message.channel, reply)
+            eng.participant.note_mu_spoke(message.channel.id,
+                                          prompted=True)
+            _context_append(message.channel.id, "mu", reply.text,
+                            is_mu=True)
         except discord.HTTPException:
             if _log:
                 _log.exception("clown passive send failed channel=%s",
                                message.channel.id)
+    # ai participant: only when mu didn't just speak via a verb or
+    # trigger; context is the room before this message
+    if not consumed:
+        try:
+            consumed = await _maybe_participant(
+                eng, message, ctx, text)
+        except Exception:  # participant must never break listening
+            if _log:
+                _log.exception("ai participant failed channel=%s",
+                               message.channel.id)
+    _context_append(message.channel.id,
+                    message.author.display_name, text)
     speakers = _recent_speakers.setdefault(message.channel.id, [])
     speakers.append(message.author.display_name)
     del speakers[:-20]
@@ -285,6 +423,8 @@ async def _run_slash(interaction, verb, params):
                                       filename=reply.file_name or "mu.txt")
     await interaction.response.send_message(
         content=(reply.text or "")[:2000], **kwargs)
+    if reply.ai_room_change and interaction.channel is not None:
+        await _apply_ai_room_change(interaction.channel, reply)
 
 
 def _slash_value(value):
@@ -406,10 +546,14 @@ async def maybe_selftest(bot):
     state_dir = os.path.dirname(STORE_PATH)
     marker2 = os.path.join(state_dir, ".selftest-done")
     marker3 = os.path.join(state_dir, ".selftest3-done")
+    marker4 = os.path.join(state_dir, ".selftest4-done")
     only = {w.strip() for w in SELFTEST_ONLY.split(",") if w.strip()}
-    run2 = not os.path.exists(marker2) and "phase3" not in only
-    run3 = not os.path.exists(marker3) or "phase3" in only
-    if not run2 and not run3:
+    run2 = not os.path.exists(marker2) and not only
+    run3 = (not os.path.exists(marker3) and not only) \
+        or "phase3" in only
+    run4 = (not os.path.exists(marker4) and not only) \
+        or "phase4" in only
+    if not run2 and not run3 and not run4:
         return
     channel = bot.get_channel(int(SELFTEST_CHANNEL))
     if channel is None:
@@ -427,6 +571,8 @@ async def maybe_selftest(bot):
         await _selftest_phase2(eng, channel, marker2)
     if run3:
         await _selftest_phase3(eng, channel, marker3)
+    if run4:
+        await _selftest_phase4(eng, channel, marker4)
 
 
 async def _selftest_phase2(eng, channel, marker):
@@ -691,4 +837,79 @@ async def _selftest_phase3(eng, channel, marker):
         handle.write(str(int(time.time())))
     if _log:
         _log.info("clown phase3 selftest posted channel=%s",
+                  channel.id)
+
+
+async def _selftest_phase4(eng, channel, marker):
+    """phase 4 proof (§12): enable ai participant in THIS room
+    only (#bot-commands), announce, topic marker, gate battery
+    (mention speaks via real model, plain chat silent, clown
+    question speaks, back-room-style ineligible refused), why +
+    stats read back. leaves the room awake for oz to talk to."""
+    public, listening = _channel_eligibility(channel, channel.guild)
+    ctx = dispatch.Ctx(
+        user_id=910010, user_name="selftest", channel_id=channel.id,
+        channel_name=channel.name, guild_id=channel.guild.id,
+        roles={"admin"}, channel_public=public,
+        channel_listening=listening)
+    await channel.send(
+        "[phase4 test] mu ai participant selftest — enabling in "
+        "this room only, labeled test lines follow.",
+        allowed_mentions=discord.AllowedMentions.none())
+    reply = await asyncio.to_thread(
+        eng.run_verb, ctx, "ai", params={"state": "on"})
+    await _send_reply(channel, reply)
+    # ineligible room refusal (simulated back-room ctx)
+    back_ctx = dispatch.Ctx(
+        user_id=910010, user_name="selftest", channel_id=999001,
+        channel_name="mod-chat", guild_id=channel.guild.id,
+        roles={"admin"}, channel_public=False,
+        channel_listening=False)
+    refused = await asyncio.to_thread(
+        eng.run_verb, back_ctx, "ai", params={"state": "on"})
+    await channel.send(f"[phase4 test] ineligible-room enable: "
+                       f"{refused.text}",
+                       allowed_mentions=discord.AllowedMentions.none())
+    # gate battery on the live participant
+    member = dispatch.Ctx(
+        user_id=910011, user_name="selftest-member",
+        channel_id=channel.id, channel_name=channel.name,
+        guild_id=channel.guild.id, roles={"member"},
+        channel_public=public, channel_listening=listening)
+    eng.participant.note_human(channel.id)
+    plain = await asyncio.to_thread(
+        eng.participant.consider, member, "ok",
+        context=[], eligible=listening)
+    await channel.send(
+        f"[phase4 test] gate plain 'ok': speak={plain['speak']} "
+        f"{plain['reason']}",
+        allowed_mentions=discord.AllowedMentions.none())
+    mention = await asyncio.to_thread(
+        eng.participant.consider, member,
+        "mu what do you think of the new showcase piece",
+        context=[{"author": "selftest-member",
+                  "text": "posted a new piece in showcase",
+                  "is_mu": False, "at": time.time()}],
+        mentioned_mu=True, eligible=listening)
+    await channel.send(
+        f"[phase4 test] gate mention: speak={mention['speak']} "
+        f"{mention['reason']} -> {mention['text']}",
+        allowed_mentions=discord.AllowedMentions.none())
+    why = await asyncio.to_thread(eng.run_verb, member, "why",
+                                  params={})
+    stats = await asyncio.to_thread(eng.run_verb, ctx, "ai.stats",
+                                    params={})
+    await channel.send(f"[phase4 test] {why.text}\n"
+                       f"[phase4 test] {stats.text}",
+                       allowed_mentions=discord.AllowedMentions.none())
+    await channel.send(
+        "[phase4 test] selftest done. mu is awake in here only — "
+        "talk to it, `/mu ai why` (or `mu why`) interrogates the gate, "
+        "`/mu ai room state:off` sleeps it.",
+        allowed_mentions=discord.AllowedMentions.none())
+    os.makedirs(os.path.dirname(marker), mode=0o700, exist_ok=True)
+    with open(marker, "w") as handle:
+        handle.write(str(int(time.time())))
+    if _log:
+        _log.info("clown phase4 selftest posted channel=%s",
                   channel.id)

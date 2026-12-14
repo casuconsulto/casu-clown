@@ -81,7 +81,9 @@ def test_autocomplete_sources():
     assert "box" in engine.autocomplete("font", "bo")
     assert "rainbow" in engine.autocomplete("filter", "rain")
     assert "markov" in engine.autocomplete("verb", "mark")
-    assert engine.autocomplete("model", "") == []  # phase 4/5
+    # phase 4: model completes from the provider catalog (fake in
+    # test_clown_ai; here no key -> current model only, fail-closed)
+    assert engine.autocomplete("model", "gpt-oss")
     assert len(engine.autocomplete("art", "")) <= 25
 
 

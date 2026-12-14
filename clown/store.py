@@ -66,6 +66,16 @@ CREATE TABLE IF NOT EXISTS ai_rooms (
   absurdity INTEGER NOT NULL DEFAULT 2, enabled_by TEXT, enabled_at INTEGER);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, kind TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS ai_gate_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, channel_id TEXT,
+  user_id TEXT, speak INTEGER, prompted INTEGER, layer INTEGER,
+  reason TEXT, score REAL);
+CREATE TABLE IF NOT EXISTS ai_speech (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, channel_id TEXT,
+  prompted INTEGER, reason TEXT, model TEXT, tokens INTEGER,
+  absurdity INTEGER, text TEXT);
+CREATE TABLE IF NOT EXISTS ai_tokens (
+  day TEXT PRIMARY KEY, tokens INTEGER NOT NULL DEFAULT 0);
 """
 
 
@@ -620,6 +630,141 @@ class Store:
             self.db.commit()
         self.log_event("ai-kill", f"by={by}")
         return self.ai_rooms_all()
+
+    # -- ai participant (phase 4, §10): gate log / speech / budget.
+    # gate rows carry ids+scores+reason, never message text; speech
+    # rows keep mu's own lines (mu why needs them, §10.5).
+    def ai_room_get(self, channel_id):
+        with self._lock:
+            row = self.db.execute(
+                "SELECT channel_id, enabled, absurdity, enabled_by,"
+                " enabled_at FROM ai_rooms WHERE channel_id=?",
+                (str(channel_id),)).fetchone()
+            if not row:
+                return None
+            return {"channel_id": row[0], "enabled": bool(row[1]),
+                    "absurdity": row[2], "enabled_by": row[3],
+                    "enabled_at": row[4]}
+
+    def ai_meta_get(self, key):
+        with self._lock:
+            row = self.db.execute(
+                "SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            return row[0] if row else None
+
+    def ai_meta_set(self, key, value):
+        with self._lock:
+            if value:
+                self.db.execute(
+                    "INSERT INTO meta(key,value) VALUES (?,?)"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, str(value)))
+            else:
+                self.db.execute("DELETE FROM meta WHERE key=?", (key,))
+            self.db.commit()
+
+    def ai_log_gate(self, channel_id, user_id, speak, prompted,
+                    layer, reason, score, now=None):
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO ai_gate_log(at,channel_id,user_id,speak,"
+                "prompted,layer,reason,score) VALUES (?,?,?,?,?,?,?,?)",
+                (now or time.time(), str(channel_id), str(user_id),
+                 1 if speak else 0, 1 if prompted else 0, layer,
+                 reason, score))
+            # bound the log: keep newest 5000 decisions
+            self.db.execute(
+                "DELETE FROM ai_gate_log WHERE id NOT IN"
+                " (SELECT id FROM ai_gate_log ORDER BY id DESC"
+                "  LIMIT 5000)")
+            self.db.commit()
+
+    def ai_last_gate(self, channel_id):
+        with self._lock:
+            row = self.db.execute(
+                "SELECT at, user_id, speak, prompted, layer, reason,"
+                " score FROM ai_gate_log WHERE channel_id=?"
+                " ORDER BY id DESC LIMIT 1",
+                (str(channel_id),)).fetchone()
+            if not row:
+                return None
+            return {"at": row[0], "user_id": row[1],
+                    "speak": bool(row[2]), "prompted": bool(row[3]),
+                    "layer": row[4], "reason": row[5], "score": row[6]}
+
+    def ai_gate_stats(self, since=None):
+        since = (time.time() - 86400) if since is None else since
+        with self._lock:
+            total, spoke, prompted = self.db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(speak),0),"
+                " COALESCE(SUM(prompted),0) FROM ai_gate_log"
+                " WHERE at>=?", (since,)).fetchone()
+            layers = {r[0]: r[1] for r in self.db.execute(
+                "SELECT layer, COUNT(*) FROM ai_gate_log WHERE at>=?"
+                " GROUP BY layer", (since,))}
+            reasons = [(r[0], r[1]) for r in self.db.execute(
+                "SELECT reason, COUNT(*) FROM ai_gate_log WHERE at>=?"
+                " GROUP BY reason ORDER BY COUNT(*) DESC LIMIT 8",
+                (since,))]
+            speech = self.db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(prompted),0),"
+                " COALESCE(SUM(tokens),0) FROM ai_speech WHERE at>=?",
+                (since,)).fetchone()
+        return {"decisions": total, "spoke": spoke,
+                "prompted": prompted, "layers": layers,
+                "top_reasons": reasons,
+                "speech_lines": speech[0],
+                "speech_prompted": speech[1],
+                "speech_tokens": speech[2],
+                "classifier_rate": (layers.get(3, 0) / total
+                                    if total else 0.0)}
+
+    def ai_record_speech(self, channel_id, prompted, reason, model,
+                         tokens, absurdity, text, now=None):
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO ai_speech(at,channel_id,prompted,reason,"
+                "model,tokens,absurdity,text) VALUES (?,?,?,?,?,?,?,?)",
+                (now or time.time(), str(channel_id),
+                 1 if prompted else 0, reason, model, int(tokens or 0),
+                 int(absurdity), text))
+            self.db.commit()
+
+    def ai_unprompted_count(self, channel_id, since):
+        with self._lock:
+            if channel_id is None:
+                row = self.db.execute(
+                    "SELECT COUNT(*) FROM ai_speech WHERE prompted=0"
+                    " AND at>=?", (since,)).fetchone()
+            else:
+                row = self.db.execute(
+                    "SELECT COUNT(*) FROM ai_speech WHERE prompted=0"
+                    " AND channel_id=? AND at>=?",
+                    (str(channel_id), since)).fetchone()
+            return row[0]
+
+    def ai_tokens_today(self, now=None):
+        day = time.strftime("%Y-%m-%d",
+                            time.localtime(now or time.time()))
+        with self._lock:
+            row = self.db.execute(
+                "SELECT tokens FROM ai_tokens WHERE day=?",
+                (day,)).fetchone()
+            return row[0] if row else 0
+
+    def ai_debit_tokens(self, tokens, now=None):
+        if not tokens:
+            return
+        day = time.strftime("%Y-%m-%d",
+                            time.localtime(now or time.time()))
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO ai_tokens(day,tokens) VALUES (?,?)"
+                " ON CONFLICT(day) DO UPDATE SET"
+                " tokens=tokens+excluded.tokens",
+                (day, int(tokens)))
+            self.db.commit()
+
 
     def purge_user(self, user_id, what="all"):
         counts = {}
