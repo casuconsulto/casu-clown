@@ -96,6 +96,11 @@ import discord
 import httpx
 from discord import app_commands
 
+try:
+    from clown import discord_surface as _clown_surface
+except Exception:  # clown must never take /glitch down with it
+    _clown_surface = None
+
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 DEFAULT_SEED = 343
 
@@ -182,6 +187,11 @@ class GiggleBot(discord.Client):
     async def on_ready(self):
         log.info("logged in as %s (id %s)", self.user,
                  self.user.id if self.user else "?")
+        if _clown_surface is not None:
+            try:
+                await _clown_surface.maybe_selftest(self)
+            except Exception:
+                log.exception("clown selftest failed")
 
 
 bot = GiggleBot()
@@ -1319,6 +1329,12 @@ async def palette_share(interaction: discord.Interaction, name: str):
 
 bot.tree.add_command(palette_group)
 
+# ---------- mu clown half (tcpbot mirror phase 2) ----------
+# /mu slash group + :verb keyword surface, guild-gated fail-closed
+# to casuconsulto.click (MU_CLOWN_GUILD_ID). see TCP-MIRROR-SPEC.md.
+if _clown_surface is not None:
+    _clown_surface.register(bot, log)
+
 
 # ---------- builder threads: every message is a turn ----------
 
@@ -1326,6 +1342,16 @@ bot.tree.add_command(palette_group)
 async def on_message(message: discord.Message):
     if message.author.bot:
         return
+    # clown keyword verbs / capture / training (public channels of
+    # the gated guild only; builder threads are private and disjoint)
+    if _clown_surface is not None and not isinstance(
+            message.channel, discord.Thread):
+        try:
+            if await _clown_surface.handle_message(message):
+                return
+        except Exception:
+            log.exception("clown handle_message failed channel=%s",
+                          message.channel.id)
     if not isinstance(message.channel, discord.Thread):
         return
     # one correlation id per user message, sent on every api call
@@ -1735,7 +1761,18 @@ def main():
         raise SystemExit(2)
     # token is never printed or logged anywhere in this file
     log.info("bot starting api=%s", API_URL)
-    bot.run(token)
+    try:
+        bot.run(token)
+    except discord.PrivilegedIntentsRequired:
+        # spec §4 graceful degrade: slash keeps working, listening
+        # surface off, status says so. oz step: developer portal ->
+        # gigglebitch application -> Bot -> Message Content Intent on.
+        log.error("message_content intent refused; restarting without "
+                  "it — clown listening surface off, slash still up")
+        if _clown_surface is not None:
+            _clown_surface.set_intent_ok(False)
+        bot.intents.message_content = False
+        bot.run(token)
 
 
 if __name__ == "__main__":

@@ -96,3 +96,26 @@ config, all from the environment, nothing hardcoded:
 - `primitives.json` — vendored registry copy (offline test data)
 - `DSL-CHEAT-SHEET.md` — vendored cheat sheet (offline fallback)
 - `systemd/gigglebitch-discord.service` — draft unit for the box
+
+## mu clown half (tcpbot mirror, phase 2)
+
+`clown/` mirrors tcpbot/[0]'s fun side into mu, guild-gated
+fail-closed to casuconsulto.click (`MU_CLOWN_GUILD_ID`; unset = off).
+spec: `TCP-MIRROR-SPEC.md`. phase 2 verbs, slash `/mu …` + keyword
+`:verb` / `mu verb` in public channels: markov + chainsaw, arith
+encode/decode/stats (exact `Fraction`, dec 13 truncation fix),
+excuse/success + `.add` + `good bot`/`bad bot`, barf, helo,
+fortune/cowsay/toilet (pure-python figlet, 403 fonts deployed
+beside the store, ansi-fence palettes), art play/search/info/
+capture (56,443-piece seed archive, png render + cache by default),
+score read, url rand, help/plug/status, ignore/unignore, github.
+
+seed: `python3 -m clown.seed --extendobot <copy> --store <store>
+--art <art.sqlite3>` — labeled `tcpbot-seed`, idempotent, replaces
+only seed rows. store/art/fonts live in `clown-state/` on ec2
+(mode 600, never git); raw message text is never persisted,
+training writes aggregates only. notice + opt-out: see #rules in
+the server, `mu ignore me` stops training on your public messages.
+
+tests: `python3 test_clown_core.py`, `test_clown_unixfun.py`,
+`test_clown_art.py`, `test_clown_dispatch.py`.
