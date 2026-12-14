@@ -1,0 +1,475 @@
+"""clown store: sqlite beside mu's state, mode 600, aggregates only.
+
+raw message text is never persisted (spec §6.4): training writes
+ngram/transition counts. every aggregate row carries
+source in {tcpbot-seed, discord, chainsaw}; models sum across
+sources, stats always split them back out (§6.5).
+"""
+
+import os
+import random
+import sqlite3
+import threading
+import time
+
+from . import arith as arith_mod
+from . import flavor as flavor_mod
+from . import markov as markov_mod
+
+SOURCES = ("tcpbot-seed", "discord", "chainsaw")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS markov_edges (
+  head TEXT NOT NULL, tail TEXT NOT NULL DEFAULT '',
+  count INTEGER NOT NULL, source TEXT NOT NULL,
+  PRIMARY KEY (head, tail, source));
+CREATE TABLE IF NOT EXISTS markov_meta (
+  source TEXT PRIMARY KEY, messages INTEGER NOT NULL DEFAULT 0,
+  first_trained_at INTEGER, last_trained_at INTEGER);
+CREATE TABLE IF NOT EXISTS arith_edges (
+  scope TEXT NOT NULL, prev TEXT NOT NULL, next TEXT NOT NULL,
+  count INTEGER NOT NULL, source TEXT NOT NULL,
+  PRIMARY KEY (scope, prev, next, source));
+CREATE TABLE IF NOT EXISTS arith_meta (
+  scope TEXT NOT NULL, source TEXT NOT NULL,
+  messages INTEGER NOT NULL DEFAULT 0,
+  first_trained_at INTEGER, last_trained_at INTEGER,
+  PRIMARY KEY (scope, source));
+CREATE TABLE IF NOT EXISTS flavor (
+  kind TEXT NOT NULL, string TEXT NOT NULL, source TEXT NOT NULL,
+  added_by TEXT, added_at INTEGER,
+  PRIMARY KEY (kind, string));
+CREATE TABLE IF NOT EXISTS opt_outs (user_id TEXT PRIMARY KEY, at INTEGER);
+CREATE TABLE IF NOT EXISTS cooldowns (key TEXT PRIMARY KEY, last_at REAL);
+CREATE TABLE IF NOT EXISTS karma (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, voter_id TEXT, target_id TEXT,
+  delta INTEGER, at INTEGER);
+CREATE TABLE IF NOT EXISTS urls (
+  url TEXT NOT NULL, channel_id TEXT NOT NULL, poster_id TEXT,
+  first_seen INTEGER, seen_count INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (url, channel_id));
+CREATE TABLE IF NOT EXISTS art_captures (
+  name TEXT PRIMARY KEY COLLATE NOCASE, content TEXT NOT NULL,
+  author_id TEXT, author_name TEXT, created_at INTEGER,
+  lines INTEGER, source TEXT NOT NULL DEFAULT 'discord');
+CREATE TABLE IF NOT EXISTS art_hidden (
+  name TEXT PRIMARY KEY COLLATE NOCASE, hidden_by TEXT, at INTEGER);
+CREATE TABLE IF NOT EXISTS flavor_adds (
+  user_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL,
+  PRIMARY KEY (user_id, day));
+CREATE TABLE IF NOT EXISTS throttle (
+  target TEXT NOT NULL, param TEXT NOT NULL, value TEXT,
+  PRIMARY KEY (target, param));
+CREATE TABLE IF NOT EXISTS ai_rooms (
+  channel_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
+  absurdity INTEGER NOT NULL DEFAULT 2, enabled_by TEXT, enabled_at INTEGER);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, kind TEXT, detail TEXT);
+"""
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        self._lock = threading.Lock()
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        with self._lock:
+            self.db.executescript(SCHEMA)
+            self.db.commit()
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        self._seed_flavor_defaults()
+
+    def close(self):
+        with self._lock:
+            self.db.close()
+
+    # -- flavor ------------------------------------------------------
+    def _seed_flavor_defaults(self):
+        with self._lock:
+            for kind, defaults in (("excuse", flavor_mod.DEFAULT_EXCUSES),
+                                   ("success", flavor_mod.DEFAULT_SUCCESSES)):
+                count = self.db.execute(
+                    "SELECT COUNT(*) FROM flavor WHERE kind=?",
+                    (kind,)).fetchone()[0]
+                if count == 0:
+                    self.db.executemany(
+                        "INSERT OR IGNORE INTO flavor(kind,string,source)"
+                        " VALUES (?,?, 'tcpbot-seed')",
+                        [(kind, s) for s in defaults])
+            self.db.commit()
+
+    def flavor_draw(self, kind, ctx=None, rng=None):
+        rng = rng or random
+        with self._lock:
+            rows = [r[0] for r in self.db.execute(
+                "SELECT string FROM flavor WHERE kind=?", (kind,))]
+        if not rows:
+            raw = ("an unknown cosmic mystery occurred" if kind == "excuse"
+                   else "operation succeeded!")
+        else:
+            raw = rng.choice(rows)
+        return flavor_mod.expand(raw, ctx, rng=rng)
+
+    def flavor_add(self, kind, text, source="discord", added_by=None):
+        """insert-or-ignore; True only when actually inserted."""
+        with self._lock:
+            cur = self.db.execute(
+                "INSERT OR IGNORE INTO flavor(kind,string,source,added_by,"
+                "added_at) VALUES (?,?,?,?,?)",
+                (kind, text, source, added_by, int(time.time())))
+            self.db.commit()
+            return cur.rowcount > 0
+
+    def flavor_count(self):
+        with self._lock:
+            return {r[0]: r[1] for r in self.db.execute(
+                "SELECT kind, COUNT(*) FROM flavor GROUP BY kind")}
+
+    def flavor_add_allowance(self, user_id, limit=10):
+        """≤10 adds/day/user. records and returns True if allowed."""
+        day = time.strftime("%Y-%m-%d")
+        with self._lock:
+            row = self.db.execute(
+                "SELECT count FROM flavor_adds WHERE user_id=? AND day=?",
+                (str(user_id), day)).fetchone()
+            count = row[0] if row else 0
+            if count >= limit:
+                return False
+            self.db.execute(
+                "INSERT INTO flavor_adds(user_id,day,count) VALUES (?,?,1)"
+                " ON CONFLICT(user_id,day) DO UPDATE SET count=count+1",
+                (str(user_id), day))
+            self.db.commit()
+            return True
+
+    # -- markov ------------------------------------------------------
+    def markov_train_words(self, words, source="discord", messages=1):
+        if not words:
+            return 0
+        now = int(time.time())
+        edges = markov_mod.edges_for(words)
+        with self._lock:
+            for head, tail in edges:
+                self.db.execute(
+                    "INSERT INTO markov_edges(head,tail,count,source)"
+                    " VALUES (?,?,1,?) ON CONFLICT(head,tail,source)"
+                    " DO UPDATE SET count=count+1",
+                    (head, tail or "", source))
+            self._bump_markov_meta(source, messages, now)
+            self.db.commit()
+        return len(edges)
+
+    def _bump_markov_meta(self, source, messages, now):
+        self.db.execute(
+            "INSERT INTO markov_meta(source,messages,first_trained_at,"
+            "last_trained_at) VALUES (?,?,?,?)"
+            " ON CONFLICT(source) DO UPDATE SET"
+            " messages=messages+excluded.messages,"
+            " first_trained_at=COALESCE(first_trained_at,"
+            " excluded.first_trained_at),"
+            " last_trained_at=excluded.last_trained_at",
+            (source, messages, now, now))
+
+    def markov_tails(self, head):
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT tail, SUM(count) FROM markov_edges WHERE head=?"
+                " GROUP BY tail", (head,)).fetchall()
+        return [(r[0] or None, r[1]) for r in rows]
+
+    def markov_random_head(self, rng=None):
+        rng = rng or random
+        with self._lock:
+            count = self.db.execute(
+                "SELECT COUNT(DISTINCT head) FROM markov_edges").fetchone()[0]
+            if count == 0:
+                return None
+            row = self.db.execute(
+                "SELECT head FROM markov_edges GROUP BY head"
+                " ORDER BY head LIMIT 1 OFFSET ?",
+                (rng.randrange(count),)).fetchone()
+        return row[0] if row else None
+
+    def markov_stats(self):
+        with self._lock:
+            by_source = {}
+            for source in SOURCES:
+                row = self.db.execute(
+                    "SELECT COUNT(DISTINCT head), COUNT(*),"
+                    " COALESCE(SUM(count),0) FROM markov_edges"
+                    " WHERE source=?", (source,)).fetchone()
+                meta = self.db.execute(
+                    "SELECT messages, first_trained_at, last_trained_at"
+                    " FROM markov_meta WHERE source=?", (source,)).fetchone()
+                by_source[source] = {
+                    "heads": row[0], "edges": row[1], "tails": row[2],
+                    "messages": meta[0] if meta else 0,
+                    "first_trained_at": meta[1] if meta else None,
+                    "last_trained_at": meta[2] if meta else None,
+                }
+            total = self.db.execute(
+                "SELECT COUNT(DISTINCT head), COALESCE(SUM(count),0)"
+                " FROM markov_edges").fetchone()
+        return {"by_source": by_source, "heads": total[0], "tails": total[1]}
+
+    # -- arith -------------------------------------------------------
+    def arith_train(self, chars, scopes, source="discord", messages=1):
+        if not chars:
+            return 0
+        now = int(time.time())
+        pairs = arith_mod.transitions(chars)
+        with self._lock:
+            for scope in scopes:
+                for prev, nxt in pairs:
+                    self.db.execute(
+                        "INSERT INTO arith_edges(scope,prev,next,count,source)"
+                        " VALUES (?,?,?,1,?)"
+                        " ON CONFLICT(scope,prev,next,source)"
+                        " DO UPDATE SET count=count+1",
+                        (scope, prev, nxt, source))
+                self.db.execute(
+                    "INSERT INTO arith_meta(scope,source,messages,"
+                    "first_trained_at,last_trained_at) VALUES (?,?,?,?,?)"
+                    " ON CONFLICT(scope,source) DO UPDATE SET"
+                    " messages=messages+excluded.messages,"
+                    " first_trained_at=COALESCE(first_trained_at,"
+                    " excluded.first_trained_at),"
+                    " last_trained_at=excluded.last_trained_at",
+                    (scope, source, messages, now, now))
+            self.db.commit()
+        return len(pairs)
+
+    def arith_model(self, scope):
+        """model for a scope; seed folds into global at load (§6.2):
+        discord:global = discord global rows + seed:global rows."""
+        scopes = [scope]
+        if scope == "discord:global":
+            scopes.append("seed:global")
+        by_prev = {}
+        with self._lock:
+            for sc in scopes:
+                for prev, nxt, count in self.db.execute(
+                        "SELECT prev,next,SUM(count) FROM arith_edges"
+                        " WHERE scope=? GROUP BY prev,next", (sc,)):
+                    by_prev.setdefault(prev, {})[nxt] = (
+                        by_prev.setdefault(prev, {}).get(nxt, 0) + count)
+        return arith_mod.Model(by_prev)
+
+    def arith_stats(self, scope):
+        with self._lock:
+            def one(sc):
+                edges = self.db.execute(
+                    "SELECT COUNT(*) FROM (SELECT 1 FROM arith_edges"
+                    " WHERE scope=? GROUP BY prev,next)", (sc,)).fetchone()[0]
+                msgs = self.db.execute(
+                    "SELECT COALESCE(SUM(messages),0) FROM arith_meta"
+                    " WHERE scope=?", (sc,)).fetchone()[0]
+                return {"transitions": edges, "messages": msgs}
+            by_source = {}
+            for source in SOURCES:
+                row = self.db.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(count),0) FROM arith_edges"
+                    " WHERE source=?", (source,)).fetchone()
+                msgs = self.db.execute(
+                    "SELECT COALESCE(SUM(messages),0) FROM arith_meta"
+                    " WHERE source=?", (source,)).fetchone()[0]
+                by_source[source] = {"edges": row[0], "count": row[1],
+                                     "messages": msgs}
+            return {"scope": scope, "local": one(scope),
+                    "global": one("discord:global"),
+                    "seed_global": one("seed:global"),
+                    "by_source": by_source}
+
+    def arith_clear_discord(self, scope):
+        """mod clear: discord scope only, seed rows untouched (§8.1)."""
+        with self._lock:
+            cur = self.db.execute(
+                "DELETE FROM arith_edges WHERE scope=? AND source='discord'",
+                (scope,))
+            self.db.execute(
+                "DELETE FROM arith_meta WHERE scope=? AND source='discord'",
+                (scope,))
+            self.db.commit()
+            return cur.rowcount
+
+    # -- training (one message, both models) -------------------------
+    def train_message(self, text, channel_id, source="discord"):
+        """aggregate-only training. caller enforces guild/public/
+        bot/opt-out/command gates (§6.2). returns True if trained."""
+        words = markov_mod.trainable(text)
+        chars = arith_mod.normalize(text)
+        trained = False
+        if words:
+            self.markov_train_words(words, source=source)
+            trained = True
+        if chars and not (text or "").strip().startswith((":", "!", ";")):
+            scopes = [f"discord:{channel_id}", "discord:global"]
+            self.arith_train(chars, scopes, source=source)
+            trained = True
+        return trained
+
+    # -- opt-out / cooldowns / misc ----------------------------------
+    def is_opted_out(self, user_id):
+        with self._lock:
+            return self.db.execute(
+                "SELECT 1 FROM opt_outs WHERE user_id=?",
+                (str(user_id),)).fetchone() is not None
+
+    def set_opt_out(self, user_id, opted_out):
+        with self._lock:
+            if opted_out:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO opt_outs(user_id,at) VALUES (?,?)",
+                    (str(user_id), int(time.time())))
+            else:
+                self.db.execute("DELETE FROM opt_outs WHERE user_id=?",
+                                (str(user_id),))
+            self.db.commit()
+
+    def cooldown_left(self, key, seconds, now=None):
+        """0 if allowed (and records the use), else seconds remaining.
+        persisted so restarts don't reset cooldowns (§8)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            row = self.db.execute(
+                "SELECT last_at FROM cooldowns WHERE key=?", (key,)).fetchone()
+            last = row[0] if row else 0.0
+            left = seconds - (now - last)
+            if left > 0:
+                return left
+            self.db.execute(
+                "INSERT INTO cooldowns(key,last_at) VALUES (?,?)"
+                " ON CONFLICT(key) DO UPDATE SET last_at=excluded.last_at",
+                (key, now))
+            self.db.commit()
+            return 0.0
+
+    def log_event(self, kind, detail=""):
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO events(at,kind,detail) VALUES (?,?,?)",
+                (int(time.time()), kind, detail[:300]))
+            self.db.commit()
+
+    # -- karma / urls (read in phase 2; writers land phase 3) --------
+    def karma_score(self, user_id):
+        with self._lock:
+            row = self.db.execute(
+                "SELECT COALESCE(SUM(delta),0), COUNT(DISTINCT voter_id)"
+                " FROM karma WHERE target_id=?", (str(user_id),)).fetchone()
+        return {"score": row[0], "voters": row[1]}
+
+    def url_random(self, rng=None):
+        rng = rng or random
+        with self._lock:
+            count = self.db.execute("SELECT COUNT(*) FROM urls").fetchone()[0]
+            if count == 0:
+                return None
+            row = self.db.execute(
+                "SELECT url, channel_id, seen_count FROM urls"
+                " ORDER BY url LIMIT 1 OFFSET ?",
+                (rng.randrange(count),)).fetchone()
+        return {"url": row[0], "channel_id": row[1], "seen_count": row[2]}
+
+    def url_record(self, url, channel_id, poster_id):
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO urls(url,channel_id,poster_id,first_seen)"
+                " VALUES (?,?,?,?) ON CONFLICT(url,channel_id)"
+                " DO UPDATE SET seen_count=seen_count+1",
+                (url, str(channel_id), str(poster_id), int(time.time())))
+            self.db.commit()
+
+    # -- art captures / hidden ---------------------------------------
+    def art_capture_save(self, name, content, author_id, author_name):
+        """collision -> False (spec: excuse + suggest rename, never
+        overwrite — divergence from Artism.rb INSERT OR REPLACE)."""
+        lines = content.count("\n") + 1 if content else 0
+        with self._lock:
+            cur = self.db.execute(
+                "INSERT OR IGNORE INTO art_captures(name,content,author_id,"
+                "author_name,created_at,lines) VALUES (?,?,?,?,?,?)",
+                (name, content, str(author_id), author_name,
+                 int(time.time()), lines))
+            self.db.commit()
+            return cur.rowcount > 0
+
+    def art_capture_get(self, name):
+        with self._lock:
+            row = self.db.execute(
+                "SELECT name,content,author_id,author_name,created_at,lines"
+                " FROM art_captures WHERE name=? COLLATE NOCASE",
+                (name,)).fetchone()
+        if not row:
+            return None
+        return {"name": row[0], "content": row[1], "author_id": row[2],
+                "author_name": row[3], "created_at": row[4],
+                "lines": row[5], "source": "discord"}
+
+    def art_capture_names(self, author_id=None, author_name=None):
+        with self._lock:
+            if author_id is not None:
+                rows = self.db.execute(
+                    "SELECT name,lines,created_at FROM art_captures"
+                    " WHERE author_id=? ORDER BY created_at DESC",
+                    (str(author_id),)).fetchall()
+            elif author_name is not None:
+                rows = self.db.execute(
+                    "SELECT name,lines,created_at FROM art_captures"
+                    " WHERE author_name=? COLLATE NOCASE"
+                    " ORDER BY created_at DESC", (author_name,)).fetchall()
+            else:
+                rows = self.db.execute(
+                    "SELECT name,lines,created_at FROM art_captures"
+                    " ORDER BY name").fetchall()
+        return [{"name": r[0], "lines": r[1], "created_at": r[2]}
+                for r in rows]
+
+    def art_hidden_names(self):
+        with self._lock:
+            return {r[0].lower() for r in self.db.execute(
+                "SELECT name FROM art_hidden")}
+
+    # -- seed import (idempotent; replaces only tcpbot-seed rows) ----
+    def seed_replace(self, markov_rows, arith_rows, arith_messages,
+                     flavor_rows):
+        """markov_rows: (head, tail, count); arith_rows:
+        (prev, next, count) already folded to seed:global;
+        flavor_rows: (kind, string). re-seed replaces seed rows only."""
+        now = int(time.time())
+        with self._lock:
+            self.db.execute(
+                "DELETE FROM markov_edges WHERE source='tcpbot-seed'")
+            self.db.executemany(
+                "INSERT INTO markov_edges(head,tail,count,source)"
+                " VALUES (?,?,?,'tcpbot-seed')",
+                [(h, t or "", c) for h, t, c in markov_rows])
+            self.db.execute(
+                "INSERT INTO markov_meta(source,messages,first_trained_at,"
+                "last_trained_at) VALUES ('tcpbot-seed',0,?,?)"
+                " ON CONFLICT(source) DO UPDATE SET last_trained_at=?",
+                (now, now, now))
+            self.db.execute(
+                "DELETE FROM arith_edges WHERE source='tcpbot-seed'")
+            self.db.execute(
+                "DELETE FROM arith_meta WHERE source='tcpbot-seed'")
+            self.db.executemany(
+                "INSERT INTO arith_edges(scope,prev,next,count,source)"
+                " VALUES ('seed:global',?,?,?,'tcpbot-seed')", arith_rows)
+            self.db.execute(
+                "INSERT INTO arith_meta(scope,source,messages,"
+                "first_trained_at,last_trained_at)"
+                " VALUES ('seed:global','tcpbot-seed',?,?,?)",
+                (arith_messages, now, now))
+            for kind, string in flavor_rows:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO flavor(kind,string,source)"
+                    " VALUES (?,?,'tcpbot-seed')", (kind, string))
+            self.db.commit()
