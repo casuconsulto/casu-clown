@@ -33,6 +33,7 @@ FONTS_DIR = os.environ.get(
 ART_CACHE = os.environ.get(
     "MU_ART_CACHE", os.path.join(BASE_DIR, "clown-state", "art-cache"))
 SELFTEST_CHANNEL = os.environ.get("MU_CLOWN_SELFTEST_CHANNEL", "")
+SELFTEST_ONLY = os.environ.get("MU_CLOWN_SELFTEST_ONLY", "")
 
 _engine = None
 _intent_ok = True
@@ -370,6 +371,10 @@ async def maybe_selftest(bot):
         ("unknown", ":markvo"),
         ("chainsaw", ":chainsaw https://example.com/"),
     ]
+    if SELFTEST_ONLY:
+        wanted = {w.strip() for w in SELFTEST_ONLY.split(",") if w.strip()}
+        battery = [(label, inv) for label, inv in battery
+                   if label in wanted]
     await channel.send(
         "[phase2 test] mu clown core selftest — labeled test messages, "
         "dispatch exercised in-process (bots never trigger mu). "
@@ -392,6 +397,14 @@ async def maybe_selftest(bot):
                 filename=reply.file_name or "mu.txt")
         await channel.send(content=text[:2000], **kwargs)
         await asyncio.sleep(0.4)
+    if SELFTEST_ONLY:
+        os.makedirs(os.path.dirname(marker), mode=0o700, exist_ok=True)
+        with open(marker, "w") as handle:
+            handle.write(str(int(time.time())))
+        if _log:
+            _log.info("clown selftest (only=%s) posted channel=%s",
+                      SELFTEST_ONLY, channel.id)
+        return
     # capture + render proof without drawing a random archive piece
     ctx = dispatch.Ctx(
         user_id=900100, user_name="phase2-test", channel_id=channel.id,
