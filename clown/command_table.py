@@ -200,6 +200,10 @@ COMMANDS = [
             cooldown_user=60, slash_path=("unignore",)),
     Command("github", "tcpbot + casu repos", aliases=("bot.github",),
             cooldown_user=0, cooldown_channel=60),
+    # mu :np alias of tacitus np (§9.1): anyone, silent when idle.
+    Command("np", "now playing, silent when idle", cooldown_user=5),
+    Command("np.link", "now playing + listen link, silent when idle",
+            cooldown_user=5),
     # ai participant (phase 4, §10): per-room opt-in, off default.
     # mutating states are mod-gated in the handler (status is not).
     Command("ai", "ai participant in this room: on|off|status|kill",

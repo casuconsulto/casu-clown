@@ -1707,6 +1707,27 @@ async def _send_voice_message(interaction, ogg: bytes, filename: str,
         app_commands.Choice(name="constant", value="constant"),
     ],
 )
+def _event_phrase(kind: str, channel_id, exempt: bool = False) -> str:
+    """excuse/success event seam (§7.2): phrase rides the factual
+    line, rate-capped in the clown store; "" when capped/asleep."""
+    try:
+        if _clown_surface is None:
+            return ""
+        eng = _clown_surface.engine()
+        if eng is None:
+            return ""
+        allowed, _reason = eng.store.event_phrase_allowed(
+            str(channel_id or ""), exempt=exempt)
+        if not allowed:
+            return ""
+        phrase = eng.store.flavor_draw(kind, {"cmd": "ransom"})
+        eng.store.log_event(
+            "flavor-event", f"{kind} src=ransom c={channel_id} summary=")
+        return phrase
+    except Exception:
+        return ""
+
+
 async def ransom_cmd(
         interaction: discord.Interaction, text: str,
         artist: str | None = None, seed: int = 0,
@@ -1761,8 +1782,11 @@ async def ransom_cmd(
             r = await client.post(f"{RANSOM_API_URL}/api/say",
                                   json=body, headers=headers)
             if r.status_code != 200:
+                phrase = _event_phrase("excuse", interaction.channel_id,
+                                       exempt=exempt)
                 await interaction.followup.send(
-                    f"ransom failed: {_ransom_error(r)}", ephemeral=True)
+                    f"ransom failed: {_ransom_error(r)}"
+                    + (f" {phrase}" if phrase else ""), ephemeral=True)
                 return
             payload = r.json()
             audio_url = payload.get("audio_url") or ""
@@ -1775,12 +1799,19 @@ async def ransom_cmd(
                 return
             wav_bytes = ar.content
     except Exception as e:
+        phrase = _event_phrase("excuse", interaction.channel_id,
+                               exempt=exempt)
         await interaction.followup.send(
-            f"could not reach the ransom service: {e}", ephemeral=True)
+            f"could not reach the ransom service: {e}"
+            + (f" {phrase}" if phrase else ""), ephemeral=True)
         return
 
     stem = Path(audio_url).stem or "note"
     note = _ransom_note(payload)
+    phrase = _event_phrase("success", interaction.channel_id,
+                           exempt=exempt)
+    if phrase:
+        note += f" {phrase}"
     ogg = await _ransom_to_ogg(wav_bytes)
     if ogg and await _send_voice_message(
             interaction, ogg, f"ransom-{stem}.ogg",

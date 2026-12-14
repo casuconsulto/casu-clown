@@ -104,3 +104,25 @@ def test_throttle_enforcement_and_exemption():
     store.throttle_set("excuse", "cooldown_s", "0")
     eng._throttle_cache = None
     assert eng._throttle_cooldown("excuse", 5) == 2.5
+
+def test_mu_np_silence():
+    from clown import np as np_mod
+    import io, json as _json
+    class Resp:
+        status = 200
+        def __init__(self, payload): self._b = _json.dumps(payload).encode()
+        def read(self, n=-1): return self._b
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+    idle = lambda req, timeout=3: Resp(
+        {"ok": True, "is_playing": False, "stale": False,
+         "track": {"title": "x"}})
+    assert np_mod.np_line(opener=idle) == ""
+    playing = lambda req, timeout=3: Resp(
+        {"ok": True, "is_playing": True, "stale": False,
+         "track": {"title": "song", "artist": "ozmos",
+                   "short_url": "/listen/abc/"}})
+    assert np_mod.np_line(link=True, opener=playing) == \
+        "♪ NP: song - ozmos · https://tunes.casuconsulto.click/listen/abc/"
+    def boom(req, timeout=3): raise OSError("down")
+    assert np_mod.np_line(opener=boom) == ""

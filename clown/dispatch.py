@@ -29,6 +29,7 @@ from . import art as art_mod
 from . import chainsaw as chainsaw_mod
 from . import flavor as flavor_mod
 from . import markov as markov_mod
+from . import np as np_mod
 from . import toilet as toilet_mod
 from . import ai_participant
 from . import command_table
@@ -554,6 +555,15 @@ class Engine:
         if verb in ("arith", "arith.encode"):
             return handler(ctx, params, force_global=force_global)
         return handler(ctx, params)
+
+    # -- np alias (§5: silence = None reply, nothing posted) ----------
+    def _verb_np(self, ctx, params):
+        line = np_mod.np_line(link=False)
+        return Reply(line) if line else None
+
+    def _verb_np_link(self, ctx, params):
+        line = np_mod.np_line(link=True)
+        return Reply(line) if line else None
 
     # -- markov / chainsaw -------------------------------------------
     def _verb_markov(self, ctx, params):
