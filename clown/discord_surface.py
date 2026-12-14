@@ -283,14 +283,18 @@ def _make_slash_command(command):
             continue
         source = param.autocomplete
 
-        async def autocomplete(interaction, current, _source=source):
-            eng = engine()
-            if eng is None:
-                return []
-            values = await asyncio.to_thread(
-                eng.autocomplete, _source, current)
-            return [app_commands.Choice(name=v[:100], value=v[:100])
-                    for v in values]
+        def make_autocomplete(source_name):
+            async def autocomplete(interaction, current):
+                eng = engine()
+                if eng is None:
+                    return []
+                values = await asyncio.to_thread(
+                    eng.autocomplete, source_name, current)
+                return [app_commands.Choice(name=v[:100], value=v[:100])
+                        for v in values]
+            return autocomplete
+
+        autocomplete = make_autocomplete(source)
 
         slash_command.autocomplete(param.name)(autocomplete)
     return slash_command
