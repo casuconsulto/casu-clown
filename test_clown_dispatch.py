@@ -87,13 +87,14 @@ def test_keyword_verbs():
 
 
 def test_good_bad_bot_cooldown():
+    # phase 3: good/bad bot live in the passive trigger table
     engine = make_engine()
-    reply = engine.handle_keyword(ctx(channel_id=555), "good bot")
+    reply = engine.handle_passive(ctx(channel_id=555), "good bot")
     assert reply and reply.text
     # same channel, same pattern, inside 5s: silent
-    assert engine.handle_keyword(ctx(user_id=2, channel_id=555),
+    assert engine.handle_passive(ctx(user_id=2, channel_id=555),
                                  "good bot!") is None
-    reply = engine.handle_keyword(ctx(user_id=3, channel_id=555), "bad bot")
+    reply = engine.handle_passive(ctx(user_id=3, channel_id=555), "bad bot")
     assert reply and reply.text
 
 
@@ -221,7 +222,7 @@ def test_help_plug_score_url():
     reply = engine.handle_keyword(ctx(), ":help markov")
     assert ":markov" in reply.text
     reply = engine.handle_keyword(ctx(user_id=2), ":plug")
-    assert "markov ✓" in reply.text and "phase 3" in reply.text
+    assert "markov ✓" in reply.text and "triggers ✓" in reply.text
     reply = engine.handle_keyword(ctx(user_id=3), ":score")
     assert "score 0" in reply.text
     reply = engine.handle_keyword(ctx(user_id=4), ":url")

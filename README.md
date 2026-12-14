@@ -97,7 +97,7 @@ config, all from the environment, nothing hardcoded:
 - `DSL-CHEAT-SHEET.md` — vendored cheat sheet (offline fallback)
 - `systemd/gigglebitch-discord.service` — draft unit for the box
 
-## mu clown half (tcpbot mirror, phase 2)
+## mu clown half (tcpbot mirror, phases 2–3)
 
 `clown/` mirrors tcpbot/[0]'s fun side into mu, guild-gated
 fail-closed to casuconsulto.click (`MU_CLOWN_GUILD_ID`; unset = off).
@@ -124,5 +124,21 @@ completion (art names, fonts, filters, verbs), shared parser,
 help generated for both. tacitus operator verbs are declared in
 the same table shape for phase 5.
 
+phase 3 passive surface (public channels of the gated guild only,
+bots never, first match wins, per-pattern per-channel cooldowns):
+SocialEyes triggers (`h`, `same`, `hi`, `the`, all-5s with 5ive
+banners from `clown-state/5ive/`, `good bot`/`bad bot`,
+`queed squad`, `re%`), karma voting (`name++`/`name--`/mention,
+no self-vote, 60s voter→target pair cooldown, ack only at
+multiples of 10, `:score` reads), regices (`s/old/new/[gi]`,
+`tr/a/b/[sc]` over the in-memory last-30 recent cache — raw text
+never persisted, delete-forget + edit-follow, regex subprocess
+timeout), url recording (http/https, deduped per url+channel into
+the shared clown store for tacitus's phase-5 query seam, `:url`
+rand recall), and live markov/arith training behind one listening
+gate: syntax (commands/karma/regices) and opted-out authors never
+train, cache, or record urls; capture pastes never train.
+
 tests: `python3 test_clown_core.py`, `test_clown_unixfun.py`,
-`test_clown_art.py`, `test_clown_dispatch.py`, `test_clown_table.py`.
+`test_clown_art.py`, `test_clown_dispatch.py`, `test_clown_table.py`,
+`test_clown_passive.py`.
