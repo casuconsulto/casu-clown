@@ -42,25 +42,13 @@ slash commands:
     palette / detector's help instead of spending a turn; `help` alone
     says how to ask.
   /dsl [query]
-    the cheat sheet: no query fetches it from the api
-    (GET /dsl/cheat-sheet) and sends it as a file, falling back to
-    the vendored DSL-CHEAT-SHEET.md when the api is unreachable.
+    the cheat sheet: no query sends DSL-CHEAT-SHEET.md as a file.
     with a query (`scanline`, `overlay`, `wet_socks`, `fade`, `syntax`,
     `blends` ...) it answers from the live registry
     (GET /builder/primitives), so the bot and the sheet cannot drift.
     the 20 blends ARE the fade types: the blend name is the fade type,
     the opacity after it is the fade amount, default `normal 1.0`.
     `blend` is the preferred word for it, `fade` means the same thing.
-
-  /ransom text:<words> [artist:<name>] [seed:<int>]
-    audio ransom note: splices the sentence out of other artists'
-    stems via the ransom service (RANSOM_API_URL + service token).
-    reply is a discord voice-message bubble (ogg/opus + waveform)
-    when conversion works, plain wav attachment otherwise. words
-    the corpus cannot say are skipped in the audio and named in
-    the reply. guild-restricted by default (RANSOM_GUILD_ONLY=1 +
-    RANSOM_GUILD_ID); set RANSOM_GUILD_ONLY=0 to open it everywhere
-    mu is, like /glitch.
 
 config, all from the environment, nothing hardcoded:
   DISCORD_TOKEN   — bot token, required. never log it, never write it to a file.
@@ -72,17 +60,15 @@ config, all from the environment, nothing hardcoded:
 run:  DISCORD_TOKEN=... GIGGLE_API_URL=http://127.0.0.1:8000 python bot.py
 """
 
-import asyncio
-import base64
+import ast
 import difflib
 import io
-import json
+import logging
 import os
-import struct
 import sys
 import time
-import wave
 import urllib.parse
+import uuid
 from pathlib import Path
 
 import discord
@@ -95,19 +81,42 @@ DEFAULT_SEED = 343
 API_URL = os.environ.get("GIGGLE_API_URL", "http://127.0.0.1:8000").rstrip("/")
 API_TOKEN = os.environ.get("GIGGLE_API_TOKEN")  # may be empty; never log it
 GUILD_ID = os.environ.get("DISCORD_GUILD_ID")
-RANSOM_API_URL = os.environ.get(
-    "RANSOM_API_URL", "https://ransom.casuconsulto.click").rstrip("/")
-RANSOM_SERVICE_TOKEN = os.environ.get("RANSOM_SERVICE_TOKEN", "")
-# fail-closed: /ransom only answers in RANSOM_GUILD_ID unless oz
-# flips RANSOM_GUILD_ONLY=0. the corpus is private_only on the web
-# (passcode), so global-by-default would quietly make it a public
-# jukebox in every server mu joins.
-RANSOM_GUILD_ONLY = os.environ.get("RANSOM_GUILD_ONLY", "1") != "0"
-RANSOM_GUILD_ID = os.environ.get("RANSOM_GUILD_ID", "")
 
 
 def _headers():
     return {"Authorization": f"Bearer {API_TOKEN}"} if API_TOKEN else {}
+
+
+# ---------- correlatable logging ----------
+# stdlib logging to stdout at INFO, one line per api call (method,
+# path, correlation id, duration, status or exception with
+# traceback). the bot used to print() only, and python block-buffers
+# stdout under systemd, so nothing ever reached the journal — the
+# Dec 6 "could not reach" failure left no trace at all. these lines
+# go to stdout AND the unit sets PYTHONUNBUFFERED=1, so they land in
+# the journal promptly. the api echoes the same rid in its own
+# journal lines (X-Request-ID), so a slow or failed turn is
+# co-located by grepping one id in both journals. never log headers
+# (they can carry the bearer token) or full message content.
+def _setup_logging() -> logging.Logger:
+    logger = logging.getLogger("gigglebitch.bot")
+    logger.setLevel(logging.INFO)
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s %(message)s"))
+        logger.addHandler(handler)
+    logger.propagate = False
+    return logger
+
+
+log = _setup_logging()
+
+
+def _new_request_id() -> str:
+    """one correlation id per user message / turn attempt, shared
+    with the api as X-Request-ID."""
+    return uuid.uuid4().hex[:12]
 
 
 def _api_error(r) -> str:
@@ -138,32 +147,66 @@ class GiggleBot(discord.Client):
             await self.tree.sync(guild=guild)
         else:
             await self.tree.sync()
-        print("synced slash commands")
+        log.info("synced slash commands")
 
     async def on_ready(self):
-        print(f"logged in as {self.user} (id {self.user.id if self.user else '?'})")
+        log.info("logged in as %s (id %s)", self.user,
+                 self.user.id if self.user else "?")
 
 
 bot = GiggleBot()
 
 
-async def _api_get(path: str, params: dict | None = None):
-    async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
-        r = await client.get(f"{API_URL}{path}", params=params or {}, headers=_headers())
-        return r
+async def _api_get(path: str, params: dict | None = None, request_id: str | None = None):
+    rid = request_id or _new_request_id()
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+            r = await client.get(f"{API_URL}{path}", params=params or {},
+                                 headers={**_headers(), "X-Request-ID": rid})
+    except Exception:
+        # full traceback in the journal — this is the text that was
+        # missing entirely on Dec 6 ("could not reach" with no cause).
+        log.exception("api GET %s rid=%s failed after %.0fms",
+                      path, rid, (time.monotonic() - t0) * 1000)
+        raise
+    log.info("api GET %s rid=%s %s %.0fms", path, rid, r.status_code,
+             (time.monotonic() - t0) * 1000)
+    return r
 
 
-async def _api_post(path: str, json_body: dict | None = None, data=None, files=None):
-    async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
-        r = await client.post(f"{API_URL}{path}", json=json_body, data=data,
-                              files=files, headers=_headers())
-        return r
+async def _api_post(path: str, json_body: dict | None = None, data=None, files=None,
+                   request_id: str | None = None):
+    rid = request_id or _new_request_id()
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
+            r = await client.post(f"{API_URL}{path}", json=json_body, data=data,
+                                  files=files,
+                                  headers={**_headers(), "X-Request-ID": rid})
+    except Exception:
+        log.exception("api POST %s rid=%s failed after %.0fms",
+                      path, rid, (time.monotonic() - t0) * 1000)
+        raise
+    log.info("api POST %s rid=%s %s %.0fms", path, rid, r.status_code,
+             (time.monotonic() - t0) * 1000)
+    return r
 
 
-async def _api_delete(path: str, params: dict | None = None):
-    async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
-        r = await client.delete(f"{API_URL}{path}", params=params or {}, headers=_headers())
-        return r
+async def _api_delete(path: str, params: dict | None = None, request_id: str | None = None):
+    rid = request_id or _new_request_id()
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+            r = await client.delete(f"{API_URL}{path}", params=params or {},
+                                    headers={**_headers(), "X-Request-ID": rid})
+    except Exception:
+        log.exception("api DELETE %s rid=%s failed after %.0fms",
+                      path, rid, (time.monotonic() - t0) * 1000)
+        raise
+    log.info("api DELETE %s rid=%s %s %.0fms", path, rid, r.status_code,
+             (time.monotonic() - t0) * 1000)
+    return r
 
 
 # ---------- dsl help: answers come from the live registry only ----------
@@ -185,63 +228,27 @@ _PALETTE_NOTES = {
 
 
 def _load_palette_chars():
-    """the shipped palette characters, darkest to brightest, from the
-    vendored palettes.json next to this file — the offline fallback.
-    the live source is GET /palettes?include=builtin (see
-    _refresh_palette_chars); the vendored copy is only used when the
-    api cannot be reached, so the bot's palette answers and the
-    engine cannot drift apart while the api is up."""
+    """exact palette character strings, darkest to brightest, parsed
+    out of the engine itself — gigglebitch/filters/ascii.py PALETTES.
+    parsed with ast, never copied from memory, so the bot's palette
+    answers and the engine cannot drift apart."""
     try:
-        data = json.loads(
-            (Path(__file__).resolve().parent / "palettes.json"
-             ).read_text(encoding="utf-8"))
-        palettes = data.get("palettes", data) if isinstance(data, dict) else {}
-        if isinstance(palettes, dict):
-            return {str(k): str(v) for k, v in palettes.items()}
+        src = (Path(__file__).resolve().parent / "gigglebitch" / "filters" / "ascii.py"
+               ).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "PALETTES"
+                    for t in node.targets):
+                chars = ast.literal_eval(node.value)
+                if isinstance(chars, dict):
+                    return {str(k): str(v) for k, v in chars.items()}
     except Exception:
         pass
     return {}
 
 
 _PALETTE_CHARS = _load_palette_chars()
-_PALETTE_CACHE = {"at": 0.0}
-_PALETTE_TTL = 60.0  # seconds; the shipped palettes only change on a redeploy
-
-
-async def _refresh_palette_chars():
-    """refresh the shipped palette characters from the api
-    (GET /palettes?include=builtin). silent no-op on any failure —
-    the vendored palettes.json stays in place."""
-    now = time.monotonic()
-    if now - _PALETTE_CACHE["at"] < _PALETTE_TTL:
-        return
-    _PALETTE_CACHE["at"] = now
-    try:
-        r = await _api_get("/palettes", {"include": "builtin"})
-        r.raise_for_status()
-        fresh = {p["name"]: p["chars"] for p in r.json().get("palettes", [])
-                 if p.get("name") and "chars" in p}
-        if fresh:
-            _PALETTE_CHARS.clear()
-            _PALETTE_CHARS.update(fresh)
-    except Exception:
-        pass
-
-
-async def _get_cheat_sheet():
-    """the full dsl cheat sheet text: the api's GET /dsl/cheat-sheet
-    first, the vendored DSL-CHEAT-SHEET.md when the api is
-    unreachable. raises only when neither is available."""
-    try:
-        r = await _api_get("/dsl/cheat-sheet")
-        r.raise_for_status()
-        text = r.text
-        if text.strip():
-            return text
-    except Exception:
-        pass
-    return (Path(__file__).resolve().parent / "DSL-CHEAT-SHEET.md"
-            ).read_text(encoding="utf-8")
 
 _DETECTOR_DESCRIPTIONS = {
     "lightness": "brightness",
@@ -251,17 +258,17 @@ _DETECTOR_DESCRIPTIONS = {
 }
 
 _DSL_HELP_OVERVIEW = (
-    "ask me about any effect, blend, palette, detector, block or alias — e.g. "
+    "ask me about any effect, blend, palette, detector, sub or alias — e.g. "
     "`help scanline`, `help overlay`, `help wet_socks`, `help fade`, "
-    "`help block`, `help alias`, `help syntax`. or run `/dsl` for the full cheat sheet as a file."
+    "`help sub`, `help alias`, `help syntax`. or run `/dsl` for the full cheat sheet as a file."
 )
 
 
-async def _get_registry():
+async def _get_registry(request_id: str | None = None):
     now = time.monotonic()
     if _REGISTRY_CACHE["data"] is not None and now - _REGISTRY_CACHE["at"] < _REGISTRY_TTL:
         return _REGISTRY_CACHE["data"]
-    r = await _api_get("/builder/primitives")
+    r = await _api_get("/builder/primitives", request_id=request_id)
     r.raise_for_status()
     reg = r.json()
     _REGISTRY_CACHE["data"] = reg
@@ -439,7 +446,7 @@ def _fmt_fade(reg):
     return "\n".join(lines)
 
 
-async def _get_custom_palettes(user_id=None, guild_id=None):
+async def _get_custom_palettes(user_id=None, guild_id=None, request_id: str | None = None):
     """resolved custom palettes for this caller: name -> {name, chars,
     source}. empty dict on any failure — the bot falls back to the
     shipped palettes only, never to an invented answer."""
@@ -449,7 +456,7 @@ async def _get_custom_palettes(user_id=None, guild_id=None):
     if guild_id:
         params["guild_id"] = str(guild_id)
     try:
-        r = await _api_get("/palettes", params)
+        r = await _api_get("/palettes", params, request_id=request_id)
         r.raise_for_status()
         out = {}
         for p in r.json().get("palettes", []):
@@ -505,9 +512,22 @@ def _resolve_dsl_query(reg, query, customs=None):
     if q in ("fade", "fades"):
         return _fmt_fade(reg)
     if q in ("syntax",):
-        return ("**dsl syntax**\n" + reg.get("dsl_syntax", "") + "\n\n"
+        # the registry's dsl_syntax is the model-facing reference and
+        # runs long with the subs paragraph — a single discord message
+        # caps at 2000 chars, so the syntax reply carries the core
+        # syntax and points at the sub/alias entries for the rest.
+        # the registry text itself stays verbatim (spec §5).
+        full = reg.get("dsl_syntax", "")
+        head = full.split("a sub is a named group")[0].rstrip()
+        return ("**dsl syntax**\n" + head + "\n\n"
+                "subs and aliases: /dsl sub, /dsl alias\n\n"
                 "example:\n```\nlayer channel_shift amount 3% blend screen 80%\n"
                 "layer scanline bands 12 blend normal\n```")
+    if q in ("parens", "paren", "("):
+        # the parenthesised filter form — answered from the `parens`
+        # keyword entry, whether the query names it or types the
+        # character itself.
+        return _fmt_keyword(reg, "parens")
     if q in ("blend", "blends"):
         return _fmt_blends_list(reg)
     if q in ("palette", "palettes"):
@@ -758,19 +778,20 @@ async def glitch(
 
 # ---------- /dsl ----------
 
-@bot.tree.command(name="dsl", description="gigglebitch dsl cheat sheet — full sheet, or help on one filter/blend/palette/block/alias")
+@bot.tree.command(name="dsl", description="gigglebitch dsl cheat sheet — full sheet, or help on one filter/blend/palette/sub/alias")
 @app_commands.describe(query="an effect, blend, palette or detector — or blend, fade, syntax, blends, palettes, detectors")
 @app_commands.autocomplete(query=dsl_query_autocomplete)
 async def dsl_cmd(interaction: discord.Interaction, query: str | None = None):
     if not query:
-        # full sheet as a file: the api's GET /dsl/cheat-sheet first,
-        # the vendored DSL-CHEAT-SHEET.md when the api is unreachable.
+        # full sheet as a file: read the repo's DSL-CHEAT-SHEET.md live
+        # at command time, never a hardcoded copy.
         await interaction.response.defer(ephemeral=True)
+        path = Path(__file__).resolve().parent / "DSL-CHEAT-SHEET.md"
         try:
-            text = await _get_cheat_sheet()
+            text = path.read_text(encoding="utf-8")
         except Exception as e:
             await interaction.followup.send(
-                f"could not read the cheat sheet: {e}", ephemeral=True)
+                f"could not read the cheat sheet file: {e}", ephemeral=True)
             return
         await interaction.followup.send(
             content="gigglebitch dsl cheat sheet — 29 effects, 20 blends "
@@ -787,7 +808,6 @@ async def dsl_cmd(interaction: discord.Interaction, query: str | None = None):
         await interaction.followup.send(
             f"could not reach the gigglebitch api: {e}", ephemeral=True)
         return
-    await _refresh_palette_chars()
     customs = await _get_custom_palettes(interaction.user.id, interaction.guild_id)
     await interaction.followup.send(
         _clip_reply(_resolve_dsl_query(reg, query, customs)), ephemeral=True)
@@ -1278,9 +1298,14 @@ async def on_message(message: discord.Message):
         return
     if not isinstance(message.channel, discord.Thread):
         return
+    # one correlation id per user message, sent on every api call
+    # this message triggers — the api logs the same rid, so the
+    # whole attempt is co-located across both journals.
+    rid = _new_request_id()
     # is this a builder thread? the api owns the session map, so ask it.
     try:
-        r = await _api_get(f"/builder/sessions/by-thread/{message.channel.id}")
+        r = await _api_get(f"/builder/sessions/by-thread/{message.channel.id}",
+                           request_id=rid)
     except Exception:
         return
     if r.status_code != 200:
@@ -1292,6 +1317,8 @@ async def on_message(message: discord.Message):
     if not text:
         return
     low = text.lower()
+    log.info("builder msg thread=%s user=%s rid=%s text=%.80s",
+             message.channel.id, message.author.id, rid, text.replace("\n", " "))
     body = {"user_id": str(message.author.id)}
     if low.startswith("save "):
         name = text[5:].strip().lower()
@@ -1300,13 +1327,14 @@ async def on_message(message: discord.Message):
             return
         try:
             r = await _api_post(f"/builder/sessions/{session['id']}/save",
-                                json_body={**body, "name": name})
+                                json_body={**body, "name": name}, request_id=rid)
         except Exception as e:
             await message.channel.send(f"could not reach the gigglebitch api: {e}")
             return
         if r.status_code not in (200, 201):
             await message.channel.send(f"could not save that preset: {_api_error(r)}")
             return
+        log.info("builder save session=%s name=%s rid=%s", session["id"], name, rid)
         await message.channel.send(
             f"saved preset `{name}` as yours — use it with `/glitch preset:{name}`, "
             f"or share it with `/preset share {name}`.")
@@ -1320,20 +1348,24 @@ async def on_message(message: discord.Message):
         return
     if low == "reset":
         try:
-            r = await _api_post(f"/builder/sessions/{session['id']}/reset", json_body=body)
+            r = await _api_post(f"/builder/sessions/{session['id']}/reset", json_body=body,
+                                request_id=rid)
         except Exception as e:
             await message.channel.send(f"could not reach the gigglebitch api: {e}")
             return
         if r.status_code != 200:
             await message.channel.send(f"could not reset: {_api_error(r)}")
             return
+        log.info("builder reset session=%s rid=%s", session["id"], rid)
         await message.channel.send("reset — clean slate. tell me what you want the preset to do.")
         return
     if low == "done":
         try:
-            await _api_post(f"/builder/sessions/{session['id']}/close", json_body=body)
+            await _api_post(f"/builder/sessions/{session['id']}/close", json_body=body,
+                            request_id=rid)
         except Exception:
             pass
+        log.info("builder done session=%s rid=%s", session["id"], rid)
         await message.channel.send("done — closing this build. the thread will archive.")
         try:
             await message.channel.edit(archived=True)
@@ -1345,13 +1377,12 @@ async def on_message(message: discord.Message):
         # it sits after the controls above so save / show dsl / reset /
         # done keep their existing precedence.
         try:
-            reg = await _get_registry()
+            reg = await _get_registry(request_id=rid)
         except Exception as e:
             await message.channel.send(f"could not reach the gigglebitch api: {e}")
             return
         guild_id = message.guild.id if getattr(message, "guild", None) else None
-        customs = await _get_custom_palettes(message.author.id, guild_id)
-        await _refresh_palette_chars()
+        customs = await _get_custom_palettes(message.author.id, guild_id, request_id=rid)
         arg = text[4:].strip()
         await message.channel.send(_clip_reply(_resolve_dsl_query(reg, arg, customs)))
         return
@@ -1359,19 +1390,22 @@ async def on_message(message: discord.Message):
     async with message.channel.typing():
         try:
             r = await _api_post(f"/builder/sessions/{session['id']}/turn",
-                                json_body={**body, "message": text})
+                                json_body={**body, "message": text}, request_id=rid)
         except Exception as e:
             await message.channel.send(f"could not reach the gigglebitch api: {e}")
             return
     if r.status_code != 200:
+        log.info("turn rejected session=%s rid=%s status=%s: %s",
+                 session["id"], rid, r.status_code, _api_error(r)[:200])
         await message.channel.send(f"that turn did not work: {_api_error(r)}")
         return
     result = r.json()
     dsl = (result.get("dsl") or "").strip()
     model = result.get("model", "?")
     turns = result.get("turns", "?")
+    log.info("turn ok session=%s turns=%s model=%s rid=%s", session["id"], turns, model, rid)
     try:
-        pr = await _api_get(f"/builder/sessions/{session['id']}/preview")
+        pr = await _api_get(f"/builder/sessions/{session['id']}/preview", request_id=rid)
     except Exception:
         pr = None
     reply = f"turn {turns}/20 · model `{model}`\n```\n{dsl[:1800]}\n```"
@@ -1384,184 +1418,6 @@ async def on_message(message: discord.Message):
         await message.channel.send(reply + "\n(preview render failed — the dsl above is still the current one)")
 
 
-
-# ---------- /ransom ----------
-
-RANSOM_MAX_CHARS = 280
-RANSOM_COOLDOWN_S = 10.0
-_ransom_last: dict[int, float] = {}
-
-
-def _ransom_allowed(guild_id: int | None) -> bool:
-    if not RANSOM_GUILD_ONLY:
-        return True
-    return bool(RANSOM_GUILD_ID) and str(guild_id or "") == RANSOM_GUILD_ID
-
-
-def _ransom_cooldown_left(user_id: int, now: float | None = None) -> float:
-    now = time.time() if now is None else now
-    left = RANSOM_COOLDOWN_S - (now - _ransom_last.get(user_id, 0.0))
-    return max(0.0, left)
-
-
-def _ransom_waveform(wav_bytes: bytes, points: int = 64) -> str:
-    """discord voice-message waveform: base64 of per-bucket peak
-    amplitudes, each a byte 0-255. computed from the wav itself so
-    the bubble shows the real shape, not a fake flat line."""
-    try:
-        with wave.open(io.BytesIO(wav_bytes)) as w:
-            frames = w.readframes(w.getnframes())
-            width, channels = w.getsampwidth(), w.getnchannels()
-    except Exception:
-        return base64.b64encode(bytes([128] * points)).decode()
-    if width != 2 or not frames:
-        return base64.b64encode(bytes([128] * points)).decode()
-    samples = struct.unpack(f"<{len(frames) // 2}h", frames)
-    if channels > 1:
-        samples = samples[::channels]
-    bucket = max(1, len(samples) // points)
-    peaks = []
-    for i in range(points):
-        chunk = samples[i * bucket:(i + 1) * bucket] or (0,)
-        peaks.append(min(255, int(255 * max(abs(s) for s in chunk) / 32768)))
-    return base64.b64encode(bytes(peaks)).decode()
-
-
-def _ransom_note(payload: dict) -> str:
-    said, total = payload.get("said", "?"), payload.get("total", "?")
-    note = f"ransom note — {said}/{total} words spliced"
-    skipped = payload.get("skipped") or []
-    if skipped:
-        note += ("\ncorpus can't say: "
-                 + ", ".join(f"`{w}`" for w in skipped)
-                 + " (skipped in the audio)")
-    return note
-
-
-async def _ransom_to_ogg(wav_bytes: bytes) -> bytes | None:
-    """wav -> ogg/opus for the voice-message bubble. None on any
-    failure; caller falls back to the plain wav attachment, which
-    discord also plays inline."""
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-v", "error", "-i", "pipe:0",
-            "-c:a", "libopus", "-b:a", "64k", "-f", "ogg", "pipe:1",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL)
-        out, _ = await asyncio.wait_for(proc.communicate(wav_bytes), 30)
-        return out if proc.returncode == 0 and out else None
-    except Exception:
-        return None
-
-
-async def _send_voice_message(interaction, ogg: bytes, filename: str,
-                              duration_s: float, waveform: str) -> bool:
-    """post the followup as a discord voice message (flag 8192).
-    discord.py has no surface for duration/waveform, so this goes
-    through the interaction webhook directly. False -> caller
-    falls back to a plain attachment."""
-    app_id = interaction.application_id
-    url = (f"https://discord.com/api/v10/webhooks/{app_id}/"
-           f"{interaction.token}")
-    payload = {
-        "flags": 8192,  # IS_VOICE_MESSAGE
-        "attachments": [{
-            "id": 0, "filename": filename,
-            "duration_secs": max(0.1, float(duration_s or 0.1)),
-            "waveform": waveform,
-        }],
-    }
-    try:
-        async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
-            r = await client.post(
-                url, data={"payload_json": json.dumps(payload)},
-                files={"files[0]": (filename, ogg, "audio/ogg")})
-        return r.status_code in (200, 201, 204)
-    except Exception:
-        return False
-
-
-@bot.tree.command(name="ransom",
-                  description="splice a sentence out of other artists' stems — audio ransom note")
-@app_commands.describe(
-    text="the sentence to splice together, word by word",
-    artist="bias word picks toward this artist (optional)",
-    seed="seed for word choices — same text + seed = same note",
-)
-async def ransom_cmd(interaction: discord.Interaction, text: str,
-                     artist: str | None = None, seed: int = 0):
-    if not _ransom_allowed(interaction.guild_id):
-        await interaction.response.send_message(
-            "ransom notes only happen in the casuconsulto.click server "
-            "for now.", ephemeral=True)
-        return
-    text = (text or "").strip()
-    if not text:
-        await interaction.response.send_message(
-            "give me words to splice — e.g. `/ransom text:we have your "
-            "attention`", ephemeral=True)
-        return
-    if len(text) > RANSOM_MAX_CHARS:
-        await interaction.response.send_message(
-            f"too long — {RANSOM_MAX_CHARS} characters max per note.",
-            ephemeral=True)
-        return
-    left = _ransom_cooldown_left(interaction.user.id)
-    if left > 0:
-        await interaction.response.send_message(
-            f"one note at a time — {left:.0f}s cooldown.", ephemeral=True)
-        return
-    if not RANSOM_SERVICE_TOKEN:
-        await interaction.response.send_message(
-            "ransom is not wired up on this bot yet (no service token).",
-            ephemeral=True)
-        return
-    _ransom_last[interaction.user.id] = time.time()
-    await interaction.response.defer()
-    headers = {"X-Ransom-Service-Token": RANSOM_SERVICE_TOKEN}
-    body = {"text": text, "seed": seed}
-    if artist:
-        body["artist"] = artist.strip()[:64]
-    try:
-        async with httpx.AsyncClient(timeout=90, trust_env=False) as client:
-            r = await client.post(f"{RANSOM_API_URL}/api/say",
-                                  json=body, headers=headers)
-            if r.status_code != 200:
-                await interaction.followup.send(
-                    f"ransom failed: {_api_error(r)}", ephemeral=True)
-                return
-            payload = r.json()
-            audio_url = payload.get("audio_url") or ""
-            ar = await client.get(f"{RANSOM_API_URL}{audio_url}",
-                                  headers=headers)
-            if ar.status_code != 200:
-                await interaction.followup.send(
-                    "rendered, but fetching the audio failed "
-                    f"(http {ar.status_code}).", ephemeral=True)
-                return
-            wav_bytes = ar.content
-    except Exception as e:
-        await interaction.followup.send(
-            f"could not reach the ransom service: {e}", ephemeral=True)
-        return
-
-    stem = Path(audio_url).stem or "note"
-    note = _ransom_note(payload)
-    ogg = await _ransom_to_ogg(wav_bytes)
-    if ogg and await _send_voice_message(
-            interaction, ogg, f"ransom-{stem}.ogg",
-            payload.get("duration_s") or 0.1,
-            _ransom_waveform(wav_bytes)):
-        # voice bubbles carry no text; the coverage note rides after
-        await interaction.followup.send(note)
-        return
-    await interaction.followup.send(
-        content=note,
-        file=discord.File(io.BytesIO(wav_bytes),
-                          filename=f"ransom-{stem}.wav"))
-
-
 def main():
     token = os.environ.get("DISCORD_TOKEN")
     if not token:
@@ -1569,6 +1425,7 @@ def main():
         print("run: DISCORD_TOKEN=... GIGGLE_API_URL=http://127.0.0.1:8000 python bot.py", file=sys.stderr)
         raise SystemExit(2)
     # token is never printed or logged anywhere in this file
+    log.info("bot starting api=%s", API_URL)
     bot.run(token)
 
 
