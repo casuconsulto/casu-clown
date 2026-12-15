@@ -61,8 +61,11 @@ one knob, zero arguments worth having.
 - the full cheat sheet: the api (`GET /dsl/cheat-sheet`);
   `DSL-CHEAT-SHEET.md` vendored here is the offline fallback.
 - `primitives.json` vendored here is only the offline copy the
-  tests answer from — the bot itself always asks the api. the vendored
-  copies are the emergency rations, not the diet.
+  tests answer from — the bot itself always asks the api. it is the
+  generated registry payload (bacchus-nauer spec §4.12, hash-stamped
+  in-file), copied from gigglebitch-core's package copy when the
+  declaration changes. the vendored copies are the emergency
+  rations, not the diet.
 
 ## run
 
@@ -93,7 +96,7 @@ config, all from the environment, nothing hardcoded:
 
 - `bot.py` — the whole bot
 - `palettes.json` — vendored shipped palettes (offline fallback)
-- `primitives.json` — vendored registry copy (offline test data)
+- `primitives.json` — vendored generated registry copy (offline test data)
 - `DSL-CHEAT-SHEET.md` — vendored cheat sheet (offline fallback)
 - `systemd/gigglebitch-discord.service` — draft unit for the box
 
