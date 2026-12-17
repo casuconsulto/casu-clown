@@ -117,6 +117,14 @@ RANSOM_SERVICE_TOKEN = os.environ.get("RANSOM_SERVICE_TOKEN", "")
 RANSOM_GUILD_ONLY = os.environ.get("RANSOM_GUILD_ONLY", "1") != "0"
 RANSOM_GUILD_ID = os.environ.get("RANSOM_GUILD_ID", "")
 
+# bacalima: mu hears voice messages in #bacalima (message-content
+# intent + gateway; the admin bot has neither) and enqueues them for
+# the vm engine via gigglebitch-api. replies come back as mu through
+# the same api's channel-locked relay. mu's token never leaves the box.
+BACALIMA_CHANNEL_ID = os.environ.get(
+    "BACALIMA_CHANNEL_ID", "1582911912558067887")
+BACALIMA_SERVICE_TOKEN = os.environ.get("BACALIMA_SERVICE_TOKEN", "")
+
 
 def _headers():
     return {"Authorization": f"Bearer {API_TOKEN}"} if API_TOKEN else {}
@@ -1364,8 +1372,42 @@ async def on_message_edit(before: discord.Message,
 
 # ---------- builder threads: every message is a turn ----------
 
+# NOTE: helpers go ABOVE the @bot.event decorator, never between the
+# decorator and on_message (that silently unregisters on_message;
+# same trap as the dec 14 ransom crash loop).
+async def _bacalima_enqueue(message: discord.Message):
+    """voice/audio in #bacalima -> job queue for the vm engine."""
+    att = None
+    for a in message.attachments:
+        if (a.content_type or "").startswith("audio/") or \
+                a.filename.endswith((".ogg", ".mp3", ".wav", ".m4a")):
+            att = a
+            break
+    if att is None or not BACALIMA_SERVICE_TOKEN:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+            r = await client.post(
+                f"{API_URL}/bacalima/jobs",
+                json={"message_id": str(message.id),
+                      "author_name": message.author.name,
+                      "content": message.content or "",
+                      "attachment_url": att.url,
+                      "filename": att.filename},
+                headers={"Authorization":
+                         f"Bearer {BACALIMA_SERVICE_TOKEN}"})
+        log.info("bacalima enqueue msg=%s user=%s -> %s",
+                 message.id, message.author.name, r.status_code)
+    except Exception:
+        log.exception("bacalima enqueue failed msg=%s", message.id)
+
+
 @bot.event
 async def on_message(message: discord.Message):
+    if str(message.channel.id) == BACALIMA_CHANNEL_ID and \
+            (bot.user is None or message.author.id != bot.user.id):
+        await _bacalima_enqueue(message)
+        return
     if message.author.bot:
         return
     # clown keyword verbs / capture / passive triggers, karma,
