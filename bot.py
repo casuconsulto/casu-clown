@@ -1398,8 +1398,27 @@ async def _bacalima_enqueue(message: discord.Message):
                          f"Bearer {BACALIMA_SERVICE_TOKEN}"})
         log.info("bacalima enqueue msg=%s user=%s -> %s",
                  message.id, message.author.name, r.status_code)
+        # receipt: tiling takes ~2min, silence reads as broken.
+        # only on a fresh queueing, not a duplicate.
+        queued = False
+        try:
+            queued = r.status_code == 200 and r.json().get("queued")
+        except Exception:
+            pass
+        if queued:
+            await message.reply("heard. chewing on the sounds…",
+                                mention_author=False)
+        elif r.status_code != 200:
+            await message.reply(
+                "couldn't queue that one — try again?",
+                mention_author=False)
     except Exception:
         log.exception("bacalima enqueue failed msg=%s", message.id)
+        try:
+            await message.reply("couldn't queue that one — try again?",
+                                mention_author=False)
+        except Exception:
+            pass
 
 
 @bot.event
