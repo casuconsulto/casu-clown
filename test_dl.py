@@ -55,8 +55,6 @@ class ClassifyTest(unittest.TestCase):
             "https://localhost/x.mp4",
             "https://box.local/x.mp4",
             "https://service.internal/x.mp4",
-            "https://example.com/not-media",
-            "https://evil.example.org/page",
             "not a url",
             "",
         ]
@@ -64,9 +62,19 @@ class ClassifyTest(unittest.TestCase):
             with self.assertRaises(dl.DlError, msg=url):
                 dl.classify(url)
 
-    def test_subdomain_spoof_refused(self):
-        with self.assertRaises(dl.DlError):
-            dl.classify("https://facebook.com.evil.example/reel/1")
+    def test_omnibox_generic_site(self):
+        public = [(2, 1, 6, "", ("93.184.216.34", 443))]
+        with mock.patch.object(dl.socket, "getaddrinfo",
+                               return_value=public):
+            info = dl.classify("https://some-random-site.example/watch/1")
+        self.assertEqual(info["kind"], "page")
+
+    def test_generic_private_dns_refused(self):
+        private = [(2, 1, 6, "", ("10.0.0.9", 443))]
+        with mock.patch.object(dl.socket, "getaddrinfo",
+                               return_value=private):
+            with self.assertRaises(dl.DlError):
+                dl.classify("https://sneaky.example/watch/1")
 
 
 class NamingTest(unittest.TestCase):

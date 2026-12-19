@@ -59,7 +59,7 @@ MEDIA_EXTS = {
     ".mp3": "audio", ".ogg": "audio", ".wav": "audio",
     ".m4a": "audio", ".flac": "audio", ".opus": "audio",
 }
-FORMATS = ("auto", "media", "text", "audio")
+FORMATS = ("auto", "video", "audio", "image", "text")
 
 
 class DlError(Exception):
@@ -94,15 +94,15 @@ def classify(url):
             return {"platform": platform,
                     "kind": _platform_kind(platform, path),
                     "url": url, "host": host}
+    # omnibox (oz dec 19 2026): any public http/https site is
+    # fair game — yt-dlp supports ~1800 extractors; ssrf guard
+    # is the boundary, not an allowlist.
+    _refuse_private_dns(host)
     if ext in MEDIA_EXTS:
-        _refuse_private_dns(host)
         return {"platform": "direct", "kind": MEDIA_EXTS[ext],
                 "url": url, "host": host}
-    raise DlError(
-        f"{host} isn't a platform i know (facebook, instagram, "
-        "youtube, tiktok, twitter/x, reddit, vimeo, soundcloud, "
-        "twitch, threads, pinterest, tumblr, bsky) and that "
-        "isn't a direct media file url")
+    return {"platform": host.removeprefix("www.").split(".")[0],
+            "kind": "page", "url": url, "host": host}
 
 
 def _platform_kind(platform, path):
@@ -204,7 +204,9 @@ def _ytdlp_base():
     return [sys.executable, "-m", "yt_dlp", "--no-playlist",
             "--no-warnings", "--restrict-filenames",
             "--max-filesize", str(MAX_DOWNLOAD_BYTES),
-            "--socket-timeout", "30", "--retries", "2"]
+            "--socket-timeout", "30", "--retries", "2",
+            "--extractor-args",
+            "youtube:player_client=tv,web_safari,android"]
 
 
 def _clean_tool_error(stderr, platform):
@@ -281,7 +283,7 @@ def _download_direct(url, workdir):
         info = classify(current)  # re-validate every redirect hop
         with httpx.stream("GET", current, timeout=60,
                           follow_redirects=False,
-                          headers={"user-agent": "mu-dl/1.0"}) as resp:
+                          headers={"user-agent": "Mozilla/5.0 (compatible; mu-dl/1.0; +https://casuconsulto.click)"}) as resp:
             if resp.status_code in (301, 302, 303, 307, 308):
                 current = urllib.parse.urljoin(
                     current, resp.headers.get("location", ""))
@@ -412,14 +414,17 @@ def download(url, fmt="auto"):
             and platform in ("instagram", "facebook", "twitter",
                              "pinterest", "tumblr", "bsky") \
             else ["ytdlp", "gallery"]
-        if fmt == "audio":
+        if fmt in ("audio", "video"):
             order = ["ytdlp"]
+        if fmt == "image":
+            order = ["gallery", "ytdlp"]
         for route in order:
             try:
                 if route == "ytdlp":
-                    paths = _download_ytdlp(url, workdir,
-                                            audio=(fmt == "audio"
-                                                   or kind == "audio"))
+                    paths = _download_ytdlp(
+                        url, workdir,
+                        audio=(fmt == "audio"
+                               or (fmt == "auto" and kind == "audio")))
                 else:
                     paths = _download_gallery(url, workdir)
                 title = _title_for(url)

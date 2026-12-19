@@ -66,7 +66,7 @@ slash commands:
     guild-restricted by default (RANSOM_GUILD_ONLY=1 +
     RANSOM_GUILD_ID); set RANSOM_GUILD_ONLY=0 to open it everywhere
     mu is, like /glitch.
-  /dl url:<url> [format:auto|media|text|audio]
+  /dl url:<url> [format:auto|video|audio|image|text]
     download public web multimedia as attachment (facebook/
     instagram/youtube/tiktok/… posts, reels, stories, images;
     post -> markdown with metadata+comments). public only, no
@@ -1911,10 +1911,11 @@ async def ransom_cmd(
     description="download public web multimedia as attachment (fb/ig/yt/…)")
 @app_commands.describe(
     url="public post/reel/story/media url",
-    format="auto (default), media, text (post as markdown), audio")
+    format="auto (default), video, audio (mp3), image, text (post as markdown)")
 @app_commands.choices(format=[
     app_commands.Choice(name="auto", value="auto"),
-    app_commands.Choice(name="media", value="media"),
+    app_commands.Choice(name="video", value="video"),
+    app_commands.Choice(name="image", value="image"),
     app_commands.Choice(name="text", value="text"),
     app_commands.Choice(name="audio", value="audio"),
 ])

@@ -207,9 +207,9 @@ COMMANDS = [
             params=(_p("url", required=True,
                        help="public post/reel/story/media url"),
                     _p("format", type="choice",
-                       choices=("auto", "media", "text", "audio"),
+                       choices=("auto", "video", "audio", "image", "text"),
                        default="auto",
-                       help="auto/media/text/audio")),
+                       help="auto/video/audio/image/text")),
             cooldown_user=60, cooldown_channel=30),
     # mu :np alias of tacitus np (§9.1): anyone, silent when idle.
     Command("np", "now playing, silent when idle", cooldown_user=5),
