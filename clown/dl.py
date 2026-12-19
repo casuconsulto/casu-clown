@@ -246,7 +246,7 @@ def _download_ytdlp(url, workdir, audio=False):
         "-f", fmt, "--merge-output-format", "mp4",
         "-o", os.path.join(workdir, "%(id)s.%(ext)s"), url]
     if audio:
-        cmd[2:2] = ["-x", "--audio-format", "mp3"]
+        cmd[3:3] = ["-x", "--audio-format", "mp3"]
     proc = _run(cmd)
     files = _workdir_files(workdir)
     if proc.returncode != 0 or not files:
