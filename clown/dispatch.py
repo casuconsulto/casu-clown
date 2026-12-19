@@ -601,8 +601,9 @@ class Engine:
         else:
             head = "no cooldown overrides for you — spec defaults apply."
         lines = [head] + [
-            f"  {r['scope']} {r['verb'] or 'all verbs'}: "
-            f"{r['seconds']:.0f}s" for r in rows]
+            f"  {'you' if r['scope'] == 'user' else 'this channel'} "
+            f"{r['verb'] or 'all verbs'}: {r['seconds']:.0f}s"
+            for r in rows]
         lines.append("backstop for everyone non-admin: 600 mu "
                      "commands/hour, 3 concurrent heavy jobs.")
         return Reply("\n".join(lines), ephemeral=True)
