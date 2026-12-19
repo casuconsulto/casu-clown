@@ -212,6 +212,8 @@ COMMANDS = [
                        help="auto/video/audio/image/text")),
             cooldown_user=60, cooldown_channel=30),
     # mu :np alias of tacitus np (§9.1): anyone, silent when idle.
+    Command("cooldown", "your cooldown overrides (read-only; tacitus sets them)",
+            cooldown_user=0),
     Command("np", "now playing, silent when idle", cooldown_user=5),
     Command("np.link", "now playing + listen link, silent when idle",
             cooldown_user=5),

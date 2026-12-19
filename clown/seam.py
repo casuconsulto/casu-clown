@@ -203,6 +203,35 @@ class Seam:
                 name, bool(payload.get("hide")), by=payload.get("by"))
             return 200, {"changed": changed,
                          "hidden": sorted(store.art_hidden_names())}
+        if method == "GET" and path == "/clown/cooldown":
+            return 200, {"overrides": store.cooldown_overrides_all(),
+                         "backstop": {"hourly": 600,
+                                      "concurrent_heavy": 3}}
+        if method == "POST" and path == "/clown/cooldown":
+            scope = payload.get("scope")
+            subject = str(payload.get("subject") or "")
+            verb = str(payload.get("verb") or "").strip().lower()
+            try:
+                seconds = float(payload.get("seconds"))
+            except (TypeError, ValueError):
+                seconds = -1
+            if scope not in ("user", "channel") or not subject.isdigit() \
+                    or seconds < 0 or seconds > 86400:
+                return 400, {"error": "scope user|channel, numeric "
+                             "subject, seconds 0-86400 required"}
+            return 200, {"overrides": store.cooldown_override_set(
+                scope, subject, verb, seconds, by=payload.get("by"))}
+        if method == "POST" and path == "/clown/cooldown/reset":
+            scope = payload.get("scope")
+            subject = str(payload.get("subject") or "")
+            if scope not in ("user", "channel") or not subject.isdigit():
+                return 400, {"error": "scope user|channel + numeric "
+                             "subject required"}
+            verb = payload.get("verb")
+            return 200, {"removed": store.cooldown_override_reset(
+                scope, subject,
+                None if verb is None else str(verb).strip().lower()),
+                "overrides": store.cooldown_overrides_all()}
         if method == "GET" and path == "/clown/karma":
             user_id = (query.get("user_id") or [""])[0]
             if not user_id:

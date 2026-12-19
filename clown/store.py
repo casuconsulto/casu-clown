@@ -58,6 +58,10 @@ CREATE TABLE IF NOT EXISTS art_hidden (
 CREATE TABLE IF NOT EXISTS flavor_adds (
   user_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL,
   PRIMARY KEY (user_id, day));
+CREATE TABLE IF NOT EXISTS cooldown_overrides (
+  scope TEXT NOT NULL, subject TEXT NOT NULL, verb TEXT NOT NULL DEFAULT '',
+  seconds REAL NOT NULL, set_by TEXT, at INTEGER,
+  PRIMARY KEY (scope, subject, verb));
 CREATE TABLE IF NOT EXISTS throttle (
   target TEXT NOT NULL, param TEXT NOT NULL, value TEXT,
   PRIMARY KEY (target, param));
@@ -360,6 +364,59 @@ class Store:
                 (key, now))
             self.db.commit()
             return 0.0
+
+    # -- cooldown overrides (oz dec 19 2026): per-user / per-user-verb /
+    # per-channel / per-channel-verb, 0 = revoked. precedence
+    # user-verb > user > channel-verb > channel > default.
+    def cooldown_override_set(self, scope, subject, verb, seconds, by=None):
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO cooldown_overrides(scope,subject,verb,seconds,set_by,at)"
+                " VALUES (?,?,?,?,?,?) ON CONFLICT(scope,subject,verb)"
+                " DO UPDATE SET seconds=excluded.seconds,set_by=excluded.set_by,at=excluded.at",
+                (scope, str(subject), verb or "", float(seconds), by, int(time.time())))
+            self.db.commit()
+        return self.cooldown_overrides_all()
+
+    def cooldown_override_reset(self, scope, subject, verb=None):
+        with self._lock:
+            if verb is None:
+                cur = self.db.execute(
+                    "DELETE FROM cooldown_overrides WHERE scope=? AND subject=?",
+                    (scope, str(subject)))
+            else:
+                cur = self.db.execute(
+                    "DELETE FROM cooldown_overrides WHERE scope=? AND subject=? AND verb=?",
+                    (scope, str(subject), verb or ""))
+            self.db.commit()
+            return cur.rowcount
+
+    def cooldown_overrides_all(self):
+        with self._lock:
+            return [{"scope": r[0], "subject": r[1], "verb": r[2],
+                     "seconds": r[3], "set_by": r[4], "at": r[5]}
+                    for r in self.db.execute(
+                        "SELECT scope,subject,verb,seconds,set_by,at"
+                        " FROM cooldown_overrides ORDER BY scope,subject,verb")]
+
+    def cooldown_resolve(self, user_id, channel_id, verb, default):
+        rows = {(r["scope"], r["subject"], r["verb"]): r["seconds"]
+                for r in self.cooldown_overrides_all()}
+        for scope, subject, v, label in (
+                ("user", str(user_id), verb, "user-verb"),
+                ("user", str(user_id), "", "user"),
+                ("channel", str(channel_id), verb, "channel-verb"),
+                ("channel", str(channel_id), "", "channel")):
+            if (scope, subject, v) in rows:
+                return rows[(scope, subject, v)], label
+        return default, "default"
+
+    def usage_last_hour(self, user_id, now=None):
+        now = int(time.time()) if now is None else now
+        with self._lock:
+            return self.db.execute(
+                "SELECT COUNT(*) FROM events WHERE at>=? AND detail LIKE ?",
+                (now - 3600, f"%u={user_id}%")).fetchone()[0]
 
     def cooldown_clear(self, key):
         """forget one cooldown (selftest/admin; not a verb)."""

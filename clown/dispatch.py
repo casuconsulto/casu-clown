@@ -158,6 +158,7 @@ class Engine:
         # messages per channel, memory only, gone on restart.
         # channel_id -> deque of {id, author_id, author_name, text}
         self.recent = {}
+        self._inflight = {}  # user_id -> heavy verbs running now
 
     def autocomplete(self, source, query):
         """slash tab-completion sources declared in the command
@@ -531,18 +532,35 @@ class Engine:
         if not ctx.exempt and not self._throttle_enabled(verb):
             return Reply(self._excuse(ctx, verb) +
                          f" ({verb} is throttled off)", ephemeral=True)
-        if spec.cooldown_user and not ctx.exempt:
-            cd = self._throttle_cooldown(verb, spec.cooldown_user)
-            left = self.store.cooldown_left(
-                f"verb:{verb}:u:{ctx.user_id}", cd)
-            if left > 0:
-                return Reply(f"{ctx.user_name}: cooldown — {left:.0f}s.",
-                             ephemeral=True)
-        if spec.cooldown_channel and not ctx.exempt:
-            left = self.store.cooldown_left(
-                f"verb:{verb}:c:{ctx.channel_id}", spec.cooldown_channel)
-            if left > 0:
-                return Reply(f"cooldown in this channel — {left:.0f}s.",
+        # cooldown overrides (oz dec 19): user-verb > user >
+        # channel-verb > channel > spec/throttle default; 0 = revoked,
+        # bypasses channel cooldown too and records nothing.
+        override = None
+        if not ctx.exempt:
+            default_cd = self._throttle_cooldown(verb, spec.cooldown_user)
+            cd, source = self.store.cooldown_resolve(
+                ctx.user_id, ctx.channel_id, verb, default_cd)
+            if source != "default":
+                override = cd
+            if cd and cd > 0:
+                left = self.store.cooldown_left(
+                    f"verb:{verb}:u:{ctx.user_id}", cd)
+                if left > 0:
+                    return Reply(f"{ctx.user_name}: cooldown — {left:.0f}s.",
+                                 ephemeral=True)
+            if override is None and spec.cooldown_channel:
+                left = self.store.cooldown_left(
+                    f"verb:{verb}:c:{ctx.channel_id}",
+                    spec.cooldown_channel)
+                if left > 0:
+                    return Reply(f"cooldown in this channel — {left:.0f}s.",
+                                 ephemeral=True)
+            # abuse backstop (oz dec 19: pathological only, e.g. 3k
+            # downloads in 5min): 600 verb runs/hour + 3 concurrent
+            # heavy verbs. normal human use never feels either.
+            if self.store.usage_last_hour(ctx.user_id) >= 600:
+                return Reply(f"{ctx.user_name}: abuse backstop — "
+                             "600 mu commands/hour. breathe.",
                              ephemeral=True)
         if params is None:
             try:
@@ -554,9 +572,40 @@ class Engine:
         handler = getattr(self, "_verb_" + verb.replace(".", "_"))
         self.store.log_event("verb", f"{verb} u={ctx.user_id} "
                                      f"c={ctx.channel_id}")
-        if verb in ("arith", "arith.encode"):
-            return handler(ctx, params, force_global=force_global)
-        return handler(ctx, params)
+        heavy = verb in ("dl", "chainsaw", "art", "toilet")
+        if heavy and not ctx.exempt:
+            if self._inflight.get(ctx.user_id, 0) >= 3:
+                return Reply(f"{ctx.user_name}: 3 heavy jobs already "
+                             "running — wait for one to land.",
+                             ephemeral=True)
+            self._inflight[ctx.user_id] = \
+                self._inflight.get(ctx.user_id, 0) + 1
+        try:
+            if verb in ("arith", "arith.encode"):
+                return handler(ctx, params, force_global=force_global)
+            return handler(ctx, params)
+        finally:
+            if heavy and not ctx.exempt:
+                self._inflight[ctx.user_id] -= 1
+
+    def _verb_cooldown(self, ctx, _params):
+        rows = [r for r in self.store.cooldown_overrides_all()
+                if (r["scope"] == "user"
+                    and r["subject"] == str(ctx.user_id))
+                or (r["scope"] == "channel"
+                    and r["subject"] == str(ctx.channel_id))]
+        if ctx.exempt:
+            head = "you're admin/owner: 0 cooldown everywhere."
+        elif rows:
+            head = "your cooldown overrides:"
+        else:
+            head = "no cooldown overrides for you — spec defaults apply."
+        lines = [head] + [
+            f"  {r['scope']} {r['verb'] or 'all verbs'}: "
+            f"{r['seconds']:.0f}s" for r in rows]
+        lines.append("backstop for everyone non-admin: 600 mu "
+                     "commands/hour, 3 concurrent heavy jobs.")
+        return Reply("\n".join(lines), ephemeral=True)
 
     # -- np alias (§5: silence = None reply, nothing posted) ----------
     def _verb_dl(self, ctx, params):

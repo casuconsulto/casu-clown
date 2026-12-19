@@ -1831,7 +1831,26 @@ async def ransom_cmd(
             ephemeral=True)
         return
     exempt = _cooldown_exempt(interaction.user, interaction.guild)
-    left = _ransom_cooldown_left(interaction.user.id, exempt=exempt)
+    # cooldown overrides (oz dec 19): same store/precedence as clown
+    ransom_cd = RANSOM_COOLDOWN_S
+    if not exempt and _clown_surface is not None:
+        try:
+            store = _clown_surface.engine().store
+            ransom_cd, _src = store.cooldown_resolve(
+                interaction.user.id, interaction.channel_id,
+                "ransom", RANSOM_COOLDOWN_S)
+            if store.usage_last_hour(interaction.user.id) >= 600:
+                await interaction.response.send_message(
+                    "abuse backstop — 600 mu commands/hour. breathe.",
+                    ephemeral=True)
+                return
+            store.log_event("verb", f"ransom u={interaction.user.id} "
+                                    f"c={interaction.channel_id}")
+        except Exception:
+            pass
+    left = 0.0 if exempt or not ransom_cd else max(
+        0.0, ransom_cd - (time.time()
+                          - _ransom_last.get(interaction.user.id, 0.0)))
     if left > 0:
         await interaction.response.send_message(
             f"one note at a time — {left:.0f}s cooldown.", ephemeral=True)
