@@ -1619,9 +1619,17 @@ def _ransom_waveform(wav_bytes: bytes, points: int = 64) -> str:
     return base64.b64encode(bytes(peaks)).decode()
 
 
-def _ransom_note(payload: dict) -> str:
+def _ransom_note(payload: dict, text: str = "") -> str:
     said, total = payload.get("said", "?"), payload.get("total", "?")
     note = f"ransom note — {said}/{total} words spliced"
+    if text:
+        # oz dec 19 2026: mu outputs the string used to generate it;
+        # expanded form too when normalization changed it (343 -> words)
+        note += f"\n> {text}"
+        expanded = " ".join(w.get("token", "") for w in
+                             payload.get("words") or [])
+        if expanded and expanded != text.lower().strip():
+            note += f"\n> {expanded}"
     skipped = payload.get("skipped") or []
     if skipped:
         note += ("\ncorpus can't say: "
@@ -1868,7 +1876,7 @@ async def ransom_cmd(
         return
 
     stem = Path(audio_url).stem or "note"
-    note = _ransom_note(payload)
+    note = _ransom_note(payload, text)
     phrase = _event_phrase("success", interaction.channel_id,
                            exempt=exempt)
     if phrase:

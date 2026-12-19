@@ -120,6 +120,18 @@ class TestRansomCommand(unittest.TestCase):
         clean = bot._ransom_note({"said": 2, "total": 2, "skipped": []})
         self.assertNotIn("can't say", clean)
 
+    def test_note_echoes_input_and_expansion(self):
+        note = bot._ransom_note(
+            {"said": 3, "total": 3, "skipped": [],
+             "words": [{"token": "three"}, {"token": "hundred"},
+                       {"token": "forty"}]}, "343")
+        self.assertIn("> 343", note)
+        self.assertIn("> three hundred forty", note)
+        plain = bot._ransom_note(
+            {"said": 1, "total": 1, "skipped": [],
+             "words": [{"token": "hello"}]}, "hello")
+        self.assertEqual(plain.count("> hello"), 1)
+
 
     def test_body_forwards_all_params(self):
         body = bot._ransom_body(
