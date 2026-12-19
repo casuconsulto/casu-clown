@@ -128,11 +128,20 @@ def _channel_eligibility(channel, guild):
             dispatch.is_listening_channel(**kwargs))
 
 
+def _reply_files(reply):
+    files = [discord.File(io.BytesIO(data), filename=name)
+             for name, data in (getattr(reply, "files", None) or [])]
+    if reply.file_bytes:
+        files.append(discord.File(io.BytesIO(reply.file_bytes),
+                                  filename=reply.file_name or "mu.txt"))
+    return files
+
+
 async def _send_reply(channel, reply):
     kwargs = {"allowed_mentions": discord.AllowedMentions.none()}
-    if reply.file_bytes:
-        kwargs["file"] = discord.File(io.BytesIO(reply.file_bytes),
-                                      filename=reply.file_name or "mu.txt")
+    files = _reply_files(reply)
+    if files:
+        kwargs["files"] = files
     await channel.send(content=(reply.text or "")[:2000], **kwargs)
     await _apply_ai_room_change(channel, reply)
 
@@ -293,7 +302,12 @@ async def handle_message(message):
     # no training on ansi art, no cache, no url recording.
     if listening and eng.capture_message(ctx, text):
         return True
-    reply = await asyncio.to_thread(eng.handle_keyword, ctx, text)
+    if re.match(r"^(:dl\b|mu dl\b)", text.strip(), re.I):
+        async with message.channel.typing():
+            reply = await asyncio.to_thread(
+                eng.handle_keyword, ctx, text)
+    else:
+        reply = await asyncio.to_thread(eng.handle_keyword, ctx, text)
     if reply is not None:
         try:
             await _send_reply(message.channel, reply)
@@ -404,10 +418,9 @@ async def _run_slash(interaction, verb, params):
         reply = await asyncio.to_thread(
             eng.run_verb, ctx, verb, params=params)
         kwargs = {"allowed_mentions": discord.AllowedMentions.none()}
-        if reply.file_bytes:
-            kwargs["file"] = discord.File(
-                io.BytesIO(reply.file_bytes),
-                filename=reply.file_name or "mu.txt")
+        files = _reply_files(reply)
+        if files:
+            kwargs["files"] = files
         await interaction.followup.send(
             content=(reply.text or "")[:2000], **kwargs)
         return
@@ -418,9 +431,9 @@ async def _run_slash(interaction, verb, params):
             eng.run_verb, ctx, verb, params=params)
     kwargs = {"ephemeral": reply.ephemeral,
               "allowed_mentions": discord.AllowedMentions.none()}
-    if reply.file_bytes:
-        kwargs["file"] = discord.File(io.BytesIO(reply.file_bytes),
-                                      filename=reply.file_name or "mu.txt")
+    files = _reply_files(reply)
+    if files:
+        kwargs["files"] = files
     await interaction.response.send_message(
         content=(reply.text or "")[:2000], **kwargs)
     if reply.ai_room_change and interaction.channel is not None:

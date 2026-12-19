@@ -200,6 +200,17 @@ COMMANDS = [
             cooldown_user=60, slash_path=("unignore",)),
     Command("github", "tcpbot + casu repos", aliases=("bot.github",),
             cooldown_user=0, cooldown_channel=60),
+    # /dl (oz dec 19 2026): top-level slash in bot.py (mu group is
+    # at discord's 25-child cap); colon form rides this table.
+    Command("dl", "download public web multimedia as attachment "
+            "(facebook/instagram/youtube/…; /dl slash too)",
+            params=(_p("url", required=True,
+                       help="public post/reel/story/media url"),
+                    _p("format", type="choice",
+                       choices=("auto", "media", "text", "audio"),
+                       default="auto",
+                       help="auto/media/text/audio")),
+            cooldown_user=60, cooldown_channel=30),
     # mu :np alias of tacitus np (§9.1): anyone, silent when idle.
     Command("np", "now playing, silent when idle", cooldown_user=5),
     Command("np.link", "now playing + listen link, silent when idle",
@@ -319,7 +330,8 @@ def parse_keyword(command, args):
     positional = [p for p in command.params if not p.flag]
 
     # format:png|code token (art/toilet), anywhere in the line
-    if any(p.name == "format" for p in command.params):
+    if any(p.name == "format" and "png" in p.choices
+           for p in command.params):
         tokens = args.split()
         kept = []
         for token in tokens:
@@ -381,10 +393,11 @@ def parse_keyword(command, args):
     # positional / rest params in declaration order
     remaining = args
     for index, param in enumerate(positional):
-        if param.name == "format":
+        if param.name == "format" and "png" in param.choices:
             continue
         is_last = index == len(positional) - 1 or all(
-            p.name == "format" for p in positional[index + 1:])
+            p.name == "format" and "png" in p.choices
+            for p in positional[index + 1:])
         if param.rest or is_last:
             value = remaining.strip()
             remaining = ""

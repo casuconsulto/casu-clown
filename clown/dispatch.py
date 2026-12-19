@@ -33,6 +33,7 @@ from . import np as np_mod
 from . import toilet as toilet_mod
 from . import ai_participant
 from . import command_table
+from . import dl as dl_mod
 from . import passive
 from . import unixfun
 
@@ -98,6 +99,7 @@ class Reply:
     text: str = ""
     file_bytes: bytes | None = None
     file_name: str | None = None
+    files: list = field(default_factory=list)  # [(name, bytes)] /dl
     ephemeral: bool = False
     # ai room enable/disable: surface applies the topic marker
     # (§10.1 visible state) after sending the announcement
@@ -557,6 +559,22 @@ class Engine:
         return handler(ctx, params)
 
     # -- np alias (§5: silence = None reply, nothing posted) ----------
+    def _verb_dl(self, ctx, params):
+        url = (params.get("url") or "").strip()
+        fmt = params.get("format") or "auto"
+        try:
+            caption, files = dl_mod.download(url, fmt)
+        except dl_mod.DlError as exc:
+            self.store.log_event(
+                "dl", f"u={ctx.user_id} c={ctx.channel_id} "
+                      f"fail={exc} url={url[:200]}")
+            return Reply(f"{ctx.user_name}: dl failed — {exc}",
+                         ephemeral=True)
+        self.store.log_event(
+            "dl", f"u={ctx.user_id} c={ctx.channel_id} "
+                  f"files={len(files)} url={url[:200]}")
+        return Reply(caption, files=files)
+
     def _verb_np(self, ctx, params):
         line = np_mod.np_line(link=False)
         return Reply(line) if line else None

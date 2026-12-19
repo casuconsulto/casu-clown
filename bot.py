@@ -66,6 +66,12 @@ slash commands:
     guild-restricted by default (RANSOM_GUILD_ONLY=1 +
     RANSOM_GUILD_ID); set RANSOM_GUILD_ONLY=0 to open it everywhere
     mu is, like /glitch.
+  /dl url:<url> [format:auto|media|text|audio]
+    download public web multimedia as attachment (facebook/
+    instagram/youtube/tiktok/… posts, reels, stories, images;
+    post -> markdown with metadata+comments). public only, no
+    cookies. casuconsulto guild only, like the clown surface
+    (:dl colon form too). oz dec 19 2026.
 
 config, all from the environment, nothing hardcoded:
   DISCORD_TOKEN   — bot token, required. never log it, never write it to a file.
@@ -1898,6 +1904,45 @@ async def ransom_cmd(
     if sources:
         for chunk in _ransom_sources(payload):
             await interaction.followup.send(chunk)
+
+
+@bot.tree.command(
+    name="dl",
+    description="download public web multimedia as attachment (fb/ig/yt/…)")
+@app_commands.describe(
+    url="public post/reel/story/media url",
+    format="auto (default), media, text (post as markdown), audio")
+@app_commands.choices(format=[
+    app_commands.Choice(name="auto", value="auto"),
+    app_commands.Choice(name="media", value="media"),
+    app_commands.Choice(name="text", value="text"),
+    app_commands.Choice(name="audio", value="audio"),
+])
+async def dl(interaction: discord.Interaction, url: str,
+             format: app_commands.Choice[str] | None = None):
+    # guild-gated like the clown surface / ransom (oz call flagged):
+    # a public download tool in every server mu joins is an abuse
+    # and bandwidth surface; casuconsulto only until oz says else.
+    eng = _clown_surface.engine() if _clown_surface else None
+    if eng is None or not eng.guild_allowed(interaction.guild_id):
+        await interaction.response.send_message(
+            "mu's /dl only lives in casuconsulto.click",
+            ephemeral=True)
+        return
+    await interaction.response.defer()
+    ctx = _clown_surface._ctx_from_member(
+        interaction.user, interaction.channel, interaction.guild)
+    reply = await asyncio.to_thread(
+        eng.run_verb, ctx, "dl",
+        params={"url": url,
+                "format": format.value if format else "auto"})
+    files = _clown_surface._reply_files(reply)
+    kwargs = {"allowed_mentions": discord.AllowedMentions.none()}
+    if files:
+        kwargs["files"] = files
+    await interaction.followup.send(
+        content=(reply.text or "")[:2000], **kwargs)
+
 
 def main():
     token = os.environ.get("DISCORD_TOKEN")
