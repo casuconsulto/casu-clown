@@ -1880,7 +1880,9 @@ async def ransom_cmd(
     phrase = _event_phrase("success", interaction.channel_id,
                            exempt=exempt)
     if phrase:
-        note += f" {phrase}"
+        # own line, never glued to the rendered string (oz dec 19)
+        note = note.replace("\n> ", f"\n{phrase}\n> ", 1) \
+            if "\n> " in note else note + f"\n{phrase}"
     ogg = await _ransom_to_ogg(wav_bytes)
     if ogg and await _send_voice_message(
             interaction, ogg, f"ransom-{stem}.ogg",
