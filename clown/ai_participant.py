@@ -207,7 +207,7 @@ class Participant:
             self.api_base + "/chat/completions", data=body, method="POST",
             headers={"content-type": "application/json",
                      "authorization": f"Bearer {self.api_key}",
-                     "user-agent": "gigglebitch-bot mu ai participant"})
+                     "user-agent": "casu-clown mu ai participant"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 payload = json.loads(resp.read().decode())
@@ -240,7 +240,7 @@ class Participant:
                     self.api_base + "/models",
                     headers={"authorization": f"Bearer {self.api_key}",
                              "user-agent":
-                                 "gigglebitch-bot mu ai participant"})
+                                 "casu-clown mu ai participant"})
                 with urllib.request.urlopen(req, timeout=10) as resp:
                     payload = json.loads(resp.read().decode())
                 for row in payload.get("data") or []:

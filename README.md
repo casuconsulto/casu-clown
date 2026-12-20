@@ -1,6 +1,9 @@
-# gigglebitch discord bot
+# casu-clown (mu)
 
-the discord front end for gigglebitch. the bot holds no engine and
+mu the clown: chat interface for the fun things — glitch, ransom, dl,
+bacalima, clown verbs — registered as toys (PLATFORM-SPEC.md). formerly
+gigglebitch-bot; gigglebitch itself is the pure glitch tool/api. the
+discord front end for gigglebitch. the bot holds no engine and
 no presets and reads no engine files — it is a waiter, not a kitchen:
 it takes an image + a preset (or dsl), posts it to the gigglebitch api,
 and hands the png back. all rendering, presets, palettes and the

@@ -43,7 +43,7 @@ MOD_ROLES = {"mod", "admin"}
 FEED_CHANNELS = {"git-log", "blog", "git-misc", "welcome", "rules",
                  "announcements", "projects"}
 GITHUB_LINE = ("http://github.com/oz-codes/extendobot/tree/tcpbot "
-               "· casu: github.com/ozmos343/gigglebitch-bot + "
+               "· casu: github.com/casuconsulto/casu-clown + "
                "casu-discord-admin")
 
 
