@@ -10,7 +10,7 @@ from clown import command_table as table
 from test_clown_dispatch import ctx, make_engine
 
 
-def test_table_covers_phase2_and_declares_tacitus_phase5():
+def test_table_covers_phase2_and_no_tacitus_rows():
     names = {c.name for c in table.COMMANDS}
     for expected in ("markov", "chainsaw", "arith", "toilet", "art",
                      "excuse.add", "score", "help", "status", "ignore"):
@@ -21,12 +21,20 @@ def test_table_covers_phase2_and_declares_tacitus_phase5():
         if command.slash_path:
             children.add(command.slash_path[0])
     assert len(children) <= 25, children
-    tacitus = {c.name: c for c in table.TACITUS_COMMANDS}
-    assert all(c.phase == 5 and c.owner == "tacitus"
-               for c in tacitus.values())
-    # channel/role/model param types declared for phase 5
-    types = {p.type for c in tacitus.values() for p in c.params}
-    assert {"channel", "role", "model", "user"} <= types
+    # lane B extraction (PLATFORM-SPEC.md §8.6): tacitus operator
+    # verbs are declared + implemented in casu-discord-admin, never
+    # here. no tacitus-owned rows, no operator gate in the clown.
+    assert not hasattr(table, "TACITUS_COMMANDS")
+    assert all(c.owner == "mu" for c in table.COMMANDS)
+    assert all(c.gate != "operator" for c in table.COMMANDS)
+    # mu twins of tacitus verbs stay mu surface, same names
+    for twin in ("plug", "url", "np", "np.link", "cooldown",
+                 "ai.model"):
+        assert twin in names, twin
+        assert table.resolve(twin) is not None, twin
+    # model/user param types still declared on mu rows
+    types = {p.type for c in table.COMMANDS for p in c.params}
+    assert {"model", "user"} <= types
 
 
 def test_shared_parser_keyword_forms():

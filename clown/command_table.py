@@ -11,11 +11,14 @@ one shared parser turns keyword text into the same typed params
 dict the slash surface hands over; handlers see params, never raw
 surface syntax. help on both surfaces is generated from the table.
 
-tacitus operator verbs (phase 5) are declared in the same table
-shape below (owner='tacitus', phase=5) so the phase-5 build
-generates its /tacitus + config-thread keyword surface from the
-same declaration style — channel/role/model param types exist for
-those verbs and for mu's phase-4 ai participant.
+tacitus operator verbs are NOT declared here: they live in
+casu-discord-admin (its own verb table generates /tacitus +
+config-thread keyword), and the clown keeps only the enforcement
+points tacitus drives through the seam (PLATFORM-SPEC.md §8.6,
+lane B extraction 2026-12-20). mu twins of tacitus verbs stay in
+COMMANDS below (:plug :url :np/:np.link :cooldown :ai.model).
+channel/role param types remain in the type vocabulary; model is
+used by mu's phase-4 ai participant.
 """
 
 import shlex
@@ -211,7 +214,9 @@ COMMANDS = [
                        default="auto",
                        help="auto/video/audio/image/text")),
             cooldown_user=60, cooldown_channel=30),
-    # mu :np alias of tacitus np (§9.1): anyone, silent when idle.
+    # mu twins of tacitus verbs (§8.6): :cooldown is read-only here
+    # (tacitus owns the write side); :np/:np.link anyone, silent
+    # when idle.
     Command("cooldown", "your cooldown overrides (read-only; tacitus sets them)",
             cooldown_user=0),
     Command("np", "now playing, silent when idle", cooldown_user=5),
@@ -241,52 +246,6 @@ COMMANDS = [
     # children and mu is full (keyword `mu why` still works)
     Command("why", "why mu spoke or stayed silent last in this room",
             cooldown_user=5, phase=4, slash_path=("ai", "why")),
-]
-
-# tacitus operator mirror — declared now, built phase 5 (§9). same
-# table shape: /tacitus slash + config-thread keyword from one row.
-TACITUS_COMMANDS = [
-    Command("plug", "both bots' modules + state", owner="tacitus",
-            phase=5, gate="operator"),
-    Command("throttle", "throttle config read/write", owner="tacitus",
-            phase=5, gate="operator",
-            params=(_p("target", type="choice",
-                       choices=("default", "art", "toilet", "cowsay",
-                                "fortune", "markov", "chainsaw",
-                                "triggers", "ai")),
-                    _p("param"), _p("value"))),
-    Command("remind", "self reminders", owner="tacitus", phase=5,
-            gate="operator", params=(_p("text", rest=True),)),
-    Command("say", "speak as tacitus (confirm cross-channel)",
-            owner="tacitus", phase=5, gate="operator",
-            params=(_p("channel", type="channel"),
-                    _p("text", required=True, rest=True))),
-    Command("url", "url rand/find/list/info via seam", owner="tacitus",
-            phase=5, gate="operator",
-            params=(_p("mode", type="choice",
-                       choices=("rand", "find", "list", "info")),
-                    _p("query", rest=True))),
-    Command("mu.ai", "ai participant per-room enable/absurd/kill",
-            owner="tacitus", phase=5, gate="operator",
-            params=(_p("channel", type="channel"),
-                    _p("state", type="choice",
-                       choices=("on", "off", "kill")),
-                    _p("absurdity", type="int",
-                       choices=("0", "1", "2", "3")))),
-    Command("mu.purge", "purge user rows / seed / art hide",
-            owner="tacitus", phase=5, gate="operator",
-            params=(_p("user", type="user"),
-                    _p("what", type="choice",
-                       choices=("urls", "karma", "optout", "all", "seed")))),
-    Command("np", "now playing, silent when idle", owner="tacitus",
-            phase=5),
-    Command("acl", "who passes the role gate and why", owner="tacitus",
-            phase=5, gate="operator",
-            params=(_p("user", type="user"),
-                    _p("role", type="role"))),
-    Command("model", "chat model picker", owner="tacitus", phase=5,
-            gate="operator",
-            params=(_p("model", type="model", autocomplete="model"),)),
 ]
 
 BY_NAME = {c.name: c for c in COMMANDS}
