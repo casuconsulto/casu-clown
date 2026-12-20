@@ -1,8 +1,21 @@
 # casu-clown toy platform — spec
 
-status: spec only, no code yet. oz chose option c (full toy platform)
-2026-12-20, over the recommended b in
-`~/workspace/discord-bots/PROJECT-SPLIT.md`. this document is the
+status: partially landed 2026-12-20. oz chose option c (full toy
+platform) 2026-12-20, over the recommended b in
+`~/workspace/discord-bots/PROJECT-SPLIT.md`. landed so far:
+tacitus declarations deleted from the clown (§8.6, lane B), the toy
+registry + toys.d manifests + dice proof toy (lane A), and the
+router integration (lane C: registry built at startup, dispatch
+resolves through it, `:roll` live as the one deliberate addition,
+seam discovery `/clown/toys*`, fail-closed slash inventory gate).
+not landed: dl service extraction (§8.3, phase 3 — dl still runs
+in-process behind its manifest), bacalima queue/relay rehome
+(§8.4, phase 4 — enqueue hook still in bot.py, pre-bot-guard,
+unchanged), native adapter code moves for glitch/ransom (§8.1/
+§8.2 — manifests are registration descriptors naming the bot.py
+adapter path; slash code not moved), health polling/circuit
+breakers and plug health segments (phase 2 remainder), repo
+rename to casu-clown (phase 1 remainder). this document is the
 contract the build implements; where it disagrees with that draft,
 this wins for the platform shape and the draft wins for project
 boundaries.
@@ -641,24 +654,55 @@ changes, guild-scoped first where a guild id is configured.
   moved out of bot.py verbatim (glitch, ransom, bacalima enqueue,
   dl still in-process behind its manifest). bot.py shrinks to
   gateway + surface adapters. zero behavior change is the test.
+  *landed 2026-12-20 (lanes A+C), except:* repo rename not done;
+  glitch/ransom/bacalima adapter code not moved out of bot.py
+  (manifests are descriptors naming the adapter path); bot.py
+  has not shrunk to gateway + surface adapters. what did land:
+  toys.d manifests (clown-core generated, dl, glitch, ransom,
+  bacalima, dice), merged registry built at startup with refused
+  manifests logged loudly, router dispatch registry-first with
+  command-table fallback, dl + dice handlers attached in-process,
+  fail-closed slash inventory gate before sync (top-level set +
+  /mu 25 children, tree and registry), `:roll` as the one
+  deliberate user-visible addition.
 - **phase 2 — seam discovery/health.** `/clown/toys*` endpoints,
   health polling + circuit breakers, plug/help from registry,
   toy-down clown-voice errors, cooldown unification for ransom/
   glitch (§4.4 step 3).
+  *partially landed 2026-12-20 (lane C):* `GET /clown/toys`,
+  `POST /clown/toys/register` (liveness/version/hash-drift only,
+  cannot mint verbs), `POST /clown/toys/reload`
+  (last-known-good kept whole on any refusal), healthz toy
+  counts, help/autocomplete/did-you-mean from the merged
+  registry, toy-down clown-voice degradation for service toys
+  invoked through the router. *not landed:* health polling,
+  circuit breakers, plug health segments, ransom/glitch cooldown
+  unification (their bot.py enforcement is unchanged).
 - **phase 3 — dl extraction.** dl service up on loopback, manifest
   flips `kind` to `service`, in-process copy deleted after a
   soak. rollback = manifest flip back.
+  *not landed:* dl is `kind: service` + `interim_in_process:
+  true` in its manifest and still runs in-process; dropping the
+  interim flag is the flip when the service exists.
 - **phase 4 — bacalima rehome.** queue + relay move from
   gigglebitch-api to clown seam endpoints; vm poller repointed;
   gigglebitch-api drops `bacalima_relay.py`. coordinated deploy:
   queue drain or dual-claim window so no voice message is lost or
   double-answered.
+  *not landed:* manifest descriptor only; enqueue hook, queue,
+  relay, and the pre-bot-guard behavior are exactly as before.
 - **phase 5 — tacitus declarations out + generic toy proof.**
   delete `TACITUS_COMMANDS` from the clown; ship one small new
   toy end-to-end through registration only (manifest + secret +
   service, no clown edit) as the platform proof. if that proof
   needs a clown edit, the contract is wrong and gets fixed here,
   not worked around.
+  *landed 2026-12-20, in-process form:* tacitus declarations
+  deleted (lane B); dice is the proof toy, registered by
+  manifest (`toys.d/dice.json`) + handler attachment only, no
+  router edit. the external-service form of the proof (manifest
+  + secret + separate service) is still future — dl extraction
+  (phase 3) will be its first instance.
 
 ## 10. contract test list
 

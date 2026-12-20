@@ -1,0 +1,32 @@
+{
+  "adapter": "clown/toys/dice.py",
+  "commands": [
+    {
+      "aliases": [],
+      "cooldown_channel": 0,
+      "cooldown_user": 5,
+      "desc": "roll a die: :roll [sides] (default d6, d2 flips a coin)",
+      "gate": "anyone",
+      "guild_scope": "clown-guild",
+      "heavy": false,
+      "name": "roll",
+      "params": [
+        {
+          "default": 6,
+          "help": "sides on the die (default 6)",
+          "name": "sides",
+          "type": "int"
+        }
+      ],
+      "surface": {
+        "keyword": true,
+        "slash": null
+      }
+    }
+  ],
+  "kind": "core",
+  "listeners": [],
+  "note": "proof toy: keyword-only :roll, registered in-process through Registry.register_toy. no slash surface — /mu is full and top-level slash is a user-visible addition.",
+  "toy": "dice",
+  "version": "1.0.0"
+}

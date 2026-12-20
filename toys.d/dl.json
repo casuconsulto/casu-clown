@@ -1,4 +1,5 @@
 {
+  "adapter": "clown/dispatch.py Engine._verb_dl -> clown/dl.py (interim in-process)",
   "auth": {
     "scheme": "hmac",
     "secret_env": "MU_TOY_DL_SECRET"

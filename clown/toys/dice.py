@@ -1,7 +1,9 @@
 """dice: the proof toy (PLATFORM-SPEC.md §9 phase 5 shape, early).
 
-one keyword verb, :roll [sides], registered in-process through the
-registry API — no router edit, no slash command (/mu is at discord's
+one keyword verb, :roll [sides], manifest in toys.d/dice.json
+(identical to MANIFEST below; a test pins the two together) with
+handlers attached in-process through clown.toys.register_all — no
+router edit, no slash command (/mu is at discord's
 25-child cap and a top-level /roll would be a user-visible addition
 nobody asked for). genuinely fun, so it stays.
 
@@ -19,6 +21,7 @@ MANIFEST = {
     "toy": "dice",
     "version": "1.0.0",
     "kind": "core",  # in-process; see registry module docstring
+    "adapter": "clown/toys/dice.py",
     "note": "proof toy: keyword-only :roll, registered in-process "
             "through Registry.register_toy. no slash surface — /mu "
             "is full and top-level slash is a user-visible addition.",

@@ -35,6 +35,7 @@ from . import ai_participant
 from . import command_table
 from . import dl as dl_mod
 from . import passive
+from . import registry as registry_mod
 from . import unixfun
 
 MEMBER_ROLES = {"member", "artist", "mod", "admin"}
@@ -139,7 +140,17 @@ def is_listening_channel(**kwargs):
 class Engine:
     def __init__(self, store, art_db=None, toilet=None, cache_dir=None,
                  guild_id=None, rng=None, fetcher=None, five_dir=None,
-                 ai_provider=None, ai_catalog=None, ai_env=None):
+                 ai_provider=None, ai_catalog=None, ai_env=None,
+                 registry=None, toy_transport=None, toy_environ=None):
+        # merged toy registry (PLATFORM-SPEC lane C): verb
+        # resolution/help/autocomplete/did-you-mean and handler
+        # lookup go registry-first, with the command table as
+        # fallback so a refused/absent manifest can never take
+        # core verbs down. toy_transport/toy_environ inject the
+        # generic-invoke client seam for tests.
+        self.registry = registry
+        self.toy_transport = toy_transport
+        self.toy_environ = toy_environ
         self.store = store
         self.art_db = art_db
         self.toilet = toilet or toilet_mod.Toilet(None)
@@ -175,7 +186,11 @@ class Engine:
         elif source == "filter":
             names = toilet_mod.available_filters()
         elif source == "verb":
-            names = sorted(list(VERBS) + list(ALIASES))
+            if self.registry is not None:
+                names = sorted(self.registry.verb_names(
+                    include_aliases=True))
+            else:
+                names = sorted(list(VERBS) + list(ALIASES))
         elif source == "model":
             names = self.participant.catalog()
         else:
@@ -239,16 +254,31 @@ class Engine:
             args = parts[1] if len(parts) > 1 else ""
         else:
             return None
-        canonical = ALIASES.get(verb, verb)
-        if canonical not in VERBS:
-            return self._unknown_verb(ctx, verb)
+        # merged registry first (lane C): a slash-only toy verb
+        # (:glitch, :ransom) is not a keyword verb and stays on
+        # the unknown path exactly as before; :roll resolves here.
+        tcommand = self.registry.resolve(verb) \
+            if self.registry is not None else None
+        if tcommand is not None:
+            if not tcommand.keyword:
+                return self._unknown_verb(ctx, verb)
+            canonical = tcommand.name
+        else:
+            canonical = ALIASES.get(verb, verb)
+            if canonical not in VERBS:
+                return self._unknown_verb(ctx, verb)
         return self.run_verb(ctx, canonical, args,
                              force_global=verb.startswith("arith.global"))
 
     def _unknown_verb(self, ctx, verb):
         if not re.fullmatch(r"[a-z][a-z0-9._-]*", verb):
             return None
-        names = list(VERBS) + list(ALIASES)
+        # did-you-mean over keyword-reachable merged names only:
+        # suggesting :glitch would be a lie (slash-only toy)
+        if self.registry is not None:
+            names = self.registry.keyword_names(include_aliases=True)
+        else:
+            names = list(VERBS) + list(ALIASES)
         close = difflib.get_close_matches(verb, names, n=1, cutoff=0.6)
         if not close and "." not in verb:
             return None  # not clearly a clown verb attempt; stay quiet
@@ -522,7 +552,30 @@ class Engine:
     # -- verb runner --------------------------------------------------
     def run_verb(self, ctx, verb, args='', force_global=False,
                  params=None):
-        spec = VERBS[verb]
+        # merged registry first (lane C), command table fallback:
+        # spec values (gate/cooldowns/params) are identical either
+        # way for core+dl, and verb strings stay canonical so
+        # stored cooldown overrides (Ghosty 0s) keep matching.
+        tcommand = self.registry.resolve(verb) \
+            if self.registry is not None else None
+        if tcommand is not None:
+            verb = tcommand.name
+            spec = tcommand.command
+        else:
+            spec = VERBS[verb]
+        # guild scope before gate/cooldown (§4.4): clown-guild
+        # verbs (core, dl, roll) refuse outside the gated guild.
+        # surfaces already refuse earlier (keyword silently, slash
+        # ephemerally), so this only bites direct router calls;
+        # any/env-guild toys keep their bot.py-side gates. an
+        # unset engine guild keeps legacy direct-call behavior.
+        guild_scope = tcommand.guild_scope if tcommand \
+            else "clown-guild"
+        if guild_scope == "clown-guild" and self.guild_id \
+                and not self.guild_allowed(ctx.guild_id):
+            return Reply(f"{ctx.user_name}: mu's clown half only "
+                         "lives in casuconsulto.click",
+                         ephemeral=True)
         if spec.gate == "member" and not ctx.is_member:
             return Reply(f"{ctx.user_name}: that verb needs the member "
                          "role (anti-drive-by for write verbs).",
@@ -569,10 +622,20 @@ class Engine:
                 return Reply(f"{ctx.user_name}: {exc}", ephemeral=True)
         else:
             params = command_table.normalize_slash_params(spec, params)
-        handler = getattr(self, "_verb_" + verb.replace(".", "_"))
+        # handler lookup registry-first (dice roll, interim dl),
+        # _verb_* fallback for core; a registered service toy with
+        # no in-process handler goes over the generic invoke
+        # protocol, a native descriptor with no handler degrades
+        # in clown voice instead of raising (§7).
+        handler = self.registry.handler_for(verb) \
+            if self.registry is not None else None
+        if handler is None:
+            handler = getattr(self, "_verb_" + verb.replace(".", "_"),
+                              None)
         self.store.log_event("verb", f"{verb} u={ctx.user_id} "
                                      f"c={ctx.channel_id}")
-        heavy = verb in ("dl", "chainsaw", "art", "toilet")
+        heavy = tcommand.heavy if tcommand is not None else \
+            verb in ("dl", "chainsaw", "art", "toilet")
         if heavy and not ctx.exempt:
             if self._inflight.get(ctx.user_id, 0) >= 3:
                 return Reply(f"{ctx.user_name}: 3 heavy jobs already "
@@ -581,12 +644,56 @@ class Engine:
             self._inflight[ctx.user_id] = \
                 self._inflight.get(ctx.user_id, 0) + 1
         try:
-            if verb in ("arith", "arith.encode"):
-                return handler(ctx, params, force_global=force_global)
-            return handler(ctx, params)
+            if handler is not None:
+                if verb in ("arith", "arith.encode") and \
+                        handler == getattr(
+                            self, "_verb_" + verb.replace(".", "_"),
+                            None):
+                    return handler(ctx, params,
+                                   force_global=force_global)
+                return handler(ctx, params)
+            return self.invoke_toy(ctx, verb, params)
         finally:
             if heavy and not ctx.exempt:
                 self._inflight[ctx.user_id] -= 1
+
+    def invoke_toy(self, ctx, verb, params):
+        """router invoke for a registered toy with no in-process
+        handler: service toys over the generic hmac protocol
+        (§4.2), everything else toy-down degradation. declared
+        errors pass through verbatim ephemeral; down/timeout/
+        malformed render clown voice, never raw exception text
+        (§7). cooldown was already enforced by run_verb before
+        dispatch, so a failure here leaves it standing."""
+        tcommand = self.registry.resolve(verb) \
+            if self.registry is not None else None
+        if tcommand is None:
+            raise KeyError(verb)
+        toy = self.registry.toys[tcommand.toy_id]
+        if toy.kind != "service":
+            self.store.log_event(
+                "toy-down", f"toy={toy.id} verb={verb} class=down "
+                            "detail=no in-process handler")
+            return Reply(registry_mod.clown_voice_down(
+                toy.id, self._excuse(ctx, verb)), ephemeral=True)
+        client = registry_mod.ToyClient.from_toy(
+            toy, environ=self.toy_environ,
+            transport=self.toy_transport)
+        try:
+            envelope = client.invoke(verb, params, ctx)
+        except registry_mod.ToyDeclaredError as exc:
+            self.store.log_event(
+                "toy-declared", f"toy={toy.id} verb={verb} "
+                                f"error={exc}")
+            return Reply(f"{ctx.user_name}: {exc}", ephemeral=True)
+        except registry_mod.ToyDownError as exc:
+            self.store.log_event(
+                "toy-down", f"toy={toy.id} verb={verb} "
+                            f"class={exc.failure_class} "
+                            f"detail={exc.detail}")
+            return Reply(registry_mod.clown_voice_down(
+                toy.id, self._excuse(ctx, verb)), ephemeral=True)
+        return registry_mod.envelope_to_reply(envelope)
 
     def _verb_cooldown(self, ctx, _params):
         rows = [r for r in self.store.cooldown_overrides_all()
@@ -1189,18 +1296,48 @@ class Engine:
                      ":art.done to save.")
 
     # -- help / plug / status -------------------------------------------
+    def _help_lines(self):
+        """help from the merged registry (lane C), keyword verbs
+        only, in today's exact order/text for core+dl with :roll
+        appended — zero user-visible change beyond the new verb.
+        slash-only toy verbs are reachable via :help <verb>."""
+        if self.registry is None:
+            return command_table.help_lines()
+        legacy_order = {c.name: i for i, c in
+                        enumerate(command_table.COMMANDS)}
+        keyword = [c for c in self.registry.commands() if c.keyword]
+        keyword.sort(key=lambda c: legacy_order.get(
+            c.name, len(legacy_order)))
+        lines = command_table.help_lines()[:3]
+        for tcommand in keyword:
+            command = tcommand.command
+            slash = f" · `{command.slash_usage}`" \
+                if command.slash_path else ""
+            lines.append(f"`{command.usage}`{slash} — {command.desc}")
+        return lines
+
     def _verb_help(self, ctx, params):
         query = (params.get("verb") or "").strip().lower().lstrip(":")
         if query:
-            command = command_table.resolve(query)
+            tcommand = self.registry.resolve(query) \
+                if self.registry is not None else None
+            command = tcommand.command if tcommand else \
+                command_table.resolve(query)
             if command:
-                return Reply(command_table.help_for(command))
+                text = command_table.help_for(command)
+                if tcommand is not None and tcommand.slash_top_level \
+                        and tcommand.slash_display:
+                    text += f"\nslash: `{tcommand.slash_display}`"
+                return Reply(text)
+            names = self.registry.verb_names(include_aliases=True) \
+                if self.registry is not None else \
+                list(VERBS) + list(ALIASES)
             close = difflib.get_close_matches(
-                query, list(VERBS) + list(ALIASES), n=3, cutoff=0.5)
+                query, names, n=3, cutoff=0.5)
             hint = (" did you mean: " + ", ".join(f":{c}" for c in close)
                     if close else "")
             return Reply(f"{ctx.user_name}: no verb `:{query}`.{hint}")
-        text = "\n".join(command_table.help_lines())
+        text = "\n".join(self._help_lines())
         if len(text) > 1900:
             return Reply(text[:1900],
                          file_bytes=text.encode(), file_name="mu-help.txt")

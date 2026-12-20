@@ -23,6 +23,10 @@ endpoints (all hmac, all json):
   POST /clown/purge     {user_id, what} | {what: seed}
   POST /clown/art-hide  {name, hide, by}
   GET  /clown/karma?user_id=
+  GET  /clown/toys      registry summary (toys, verbs, hashes, refused)
+  POST /clown/toys/register {toy,version,manifest_hash,base_url}
+                        liveness/drift report only, cannot mint verbs
+  POST /clown/toys/reload   re-read toys.d, last-known-good on refusal
 """
 
 import hashlib
@@ -46,11 +50,14 @@ def sign(secret, ts, nonce, method, path, body):
 
 class Seam:
     def __init__(self, store, secret, intent_ok=lambda: True,
-                 guild_id=""):
+                 guild_id="", toys=None):
         self.store = store
         self.secret = secret
         self.intent_ok = intent_ok
         self.guild_id = str(guild_id or "")
+        # clown.router.ToyService (discovery/health, lane C);
+        # injected because registry imports this module for sign()
+        self.toys = toys
         self._nonces = {}
         self._lock = threading.Lock()
         self.started = time.time()
@@ -94,7 +101,23 @@ class Seam:
                 "markov": store.markov_stats(),
                 "ai": store.ai_rooms_all(),
                 "throttle": store.throttle_all(),
+                # additive (lane C): existing fields unchanged
+                "toys": self.toys.counts() if self.toys else
+                        {"registered": 0, "verbs": 0, "refused": 0,
+                         "states": {}},
             }
+        if method == "GET" and path == "/clown/toys":
+            if self.toys is None:
+                return 503, {"error": "toy registry unavailable"}
+            return 200, self.toys.summary()
+        if method == "POST" and path == "/clown/toys/register":
+            if self.toys is None:
+                return 503, {"error": "toy registry unavailable"}
+            return self.toys.register(payload)
+        if method == "POST" and path == "/clown/toys/reload":
+            if self.toys is None:
+                return 503, {"error": "toy registry unavailable"}
+            return self.toys.reload()
         if method == "POST" and path == "/clown/flavor":
             kind = payload.get("kind")
             if kind not in ("excuse", "success"):
@@ -286,14 +309,15 @@ class Seam:
         return server
 
 
-def maybe_start(store, intent_ok, guild_id, log=None):
+def maybe_start(store, intent_ok, guild_id, log=None, toys=None):
     """start seam iff secret configured; fail closed otherwise."""
     secret = os.environ.get("MU_CLOWN_SEAM_SECRET", "")
     if not secret:
         if log:
             log.info("clown seam off (MU_CLOWN_SEAM_SECRET unset)")
         return None
-    seam = Seam(store, secret, intent_ok=intent_ok, guild_id=guild_id)
+    seam = Seam(store, secret, intent_ok=intent_ok, guild_id=guild_id,
+                toys=toys)
     server = seam.serve()
     if log:
         log.info("clown seam on 127.0.0.1:%d (hmac, loopback)", SEAM_PORT)

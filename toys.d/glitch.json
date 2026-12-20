@@ -9,6 +9,7 @@
     "secret_env": "GIGGLE_API_TOKEN"
   },
   "timeout_s": 120,
+  "adapter": "bot.py (glitch/dsl/library/preset/palette slash + builder threads; native descriptor, code not moved lane C)",
   "note": "native adapter toy (PLATFORM-SPEC.md 8.1): gigglebitch-api unchanged, slash-only exactly as today (no keyword forms invented), guild any, cooldown 0 (today's behavior, now explicit). param shapes/defaults/autocomplete sources verbatim from the bot.py decorators; autocomplete source names keep bot.py's own-vs-all distinction (preset vs preset_name, image_id vs library_id, palette_name). builder threads stay adapter-owned, not a generic listener.",
   "slash_groups": [
     {

@@ -21,6 +21,7 @@ from discord import app_commands
 
 from . import command_table
 from . import dispatch
+from . import router as router_mod
 from . import seam as seam_mod
 from .art import ArtDB
 from .store import Store
@@ -42,6 +43,8 @@ SELFTEST_CHANNEL = os.environ.get("MU_CLOWN_SELFTEST_CHANNEL", "")
 SELFTEST_ONLY = os.environ.get("MU_CLOWN_SELFTEST_ONLY", "")
 
 _engine = None
+_registry = None
+_toy_service = None
 _intent_ok = True
 _recent_speakers = {}  # channel_id -> [names]
 _ai_context = {}  # channel_id -> deque[{author,text,is_mu,at}] memory only (§10.5)
@@ -53,19 +56,69 @@ def set_intent_ok(value):
     _intent_ok = value
 
 
+def _dl_handler(ctx, params):
+    """interim in-process dl handler attached to the dl toy's
+    registration (lane C); resolves the engine at call time so the
+    registry can be built at startup before the engine exists."""
+    eng = engine()
+    if eng is None:
+        raise RuntimeError("clown engine unavailable for dl")
+    return eng._verb_dl(ctx, params)
+
+
+def _adopt_registry(reg):
+    global _registry
+    _registry = reg
+    if _engine is not None:
+        _engine.registry = reg
+
+
+def registry():
+    """merged toy registry, built at startup (register()) and
+    lazily here if a surface asks first. build failures degrade
+    inside router.build_registry; this never raises."""
+    global _registry, _toy_service
+    if _registry is None:
+        _registry = router_mod.build_registry(
+            dl_handler=_dl_handler, log=_log)
+        _toy_service = router_mod.ToyService(
+            _registry,
+            rebuild=lambda: router_mod.build_registry(
+                dl_handler=_dl_handler, log=_log),
+            on_swap=_adopt_registry, log=_log)
+    return _registry
+
+
+def toy_service():
+    registry()
+    return _toy_service
+
+
+def slash_inventory_problems(tree):
+    """fail-closed slash sync gate (lane C): bot.py calls this
+    before tree.sync; non-empty = abort sync, keep serving."""
+    top_level = [command.name for command in tree.get_commands()]
+    mu = tree.get_command("mu")
+    mu_children = [command.name for command in
+                   getattr(mu, "commands", []) or []]
+    return router_mod.check_slash_inventory(
+        top_level, mu_children, registry())
+
+
 def engine():
     global _engine
     if _engine is None and GUILD_ID:
         store = Store(STORE_PATH)
         _engine = dispatch.Engine(
             store, art_db=ArtDB(ART_DB_PATH), toilet=Toilet(FONTS_DIR),
-            cache_dir=ART_CACHE, guild_id=GUILD_ID, five_dir=FIVE_DIR)
+            cache_dir=ART_CACHE, guild_id=GUILD_ID, five_dir=FIVE_DIR,
+            registry=registry())
         if _log:
             _log.info("clown engine up guild=%s store=%s art=%s fonts=%s",
                       GUILD_ID, STORE_PATH, ART_DB_PATH, FONTS_DIR)
         try:
             seam_mod.maybe_start(store, lambda: _intent_ok, GUILD_ID,
-                                 log=_log)
+                                 log=_log, toys=toy_service())
         except Exception:
             if _log:
                 _log.exception("clown seam failed to start")
@@ -525,6 +578,10 @@ def _make_slash_command(command):
 def register(bot, log):
     global _log
     _log = log
+    # toy registry at startup (lane C): toys.d/ manifests +
+    # in-process dice/dl handlers; refused manifests log loudly
+    # inside build_registry and core falls back to the table.
+    registry()
     group = app_commands.Group(
         name="mu", description="mu's clown half (casuconsulto.click only)")
     subgroups = {}

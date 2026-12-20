@@ -2,10 +2,12 @@
 
 manifest loading/validation, the merged verb registry with collision
 refusal, in-process toy registration, and the generic hmac invoke
-client. this module is inert: nothing imports it yet, so landing it
-changes nothing user-visible. the coordinator wires it into the
-router/surfaces; until then bot.py + command_table remain the live
-surface, exactly as today.
+client. lane C wired it into the live router: clown/router.py
+builds it at startup from toys.d/ (+ in-process dice/dl handlers),
+dispatch.Engine resolves verbs/help/autocomplete/did-you-mean and
+handlers through it with command-table fallback, and the seam
+serves discovery under /clown/toys*. bot.py's native slash surfaces
+(glitch/ransom/bacalima) remain hand-written descriptors this lane.
 
 design notes / deviations, each deliberate:
 

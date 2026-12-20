@@ -70,7 +70,7 @@ def refused(manifest, needle, reg=None):
 def test_real_toys_d_merges_clean():
     reg = load_real()
     assert set(reg.toys) == {"clown-core", "dl", "glitch", "ransom",
-                             "bacalima"}
+                             "bacalima", "dice"}
     # core generated from the table minus dl; /mu exactly at cap
     assert len(reg.toys["clown-core"].commands) \
         == len(table.COMMANDS) - 1
@@ -84,6 +84,8 @@ def test_real_toys_d_merges_clean():
     assert "glitch" in reg.autocomplete_names("gli")
     assert "ransom" in reg.autocomplete_names("ran")
     assert "dl" in reg.keyword_names()
+    assert "roll" in reg.keyword_names()  # dice, lane C
+    assert dict(groups)["dice"] == ["roll"]
     assert "glitch" not in reg.keyword_names()
     assert "ransom" not in reg.keyword_names()
     # aliases resolve; owners are toy ids
@@ -573,11 +575,18 @@ def test_hmac_sign_verify_roundtrip():
 # -- dice proof toy -------------------------------------------------------------
 
 def test_dice_registers_and_rolls():
+    # lane C: dice manifest lives in toys.d/dice.json, identical to
+    # the in-code MANIFEST; handlers attach via register_all
+    with open(os.path.join(TOYS_D, "dice.json")) as handle:
+        assert json.load(handle) == dice.MANIFEST
     reg = load_real()
-    toy = dice.register(reg)
-    assert toy.id == "dice"
+    assert reg.toys["dice"].id == "dice"
+    assert reg.handler_for("roll") is None  # manifest only, no handler yet
+    from clown.toys import register_all
+    assert register_all(reg) == []
     roll = reg.resolve("roll")
     assert roll.keyword and roll.slash_path is None
+    assert roll.cooldown_user == 5 and roll.guild_scope == "clown-guild"
     assert reg.mu_child_count() == 25  # cap untouched
     assert reg.handler_for("roll") is dice.roll
 

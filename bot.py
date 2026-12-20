@@ -190,6 +190,26 @@ class GiggleBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
 
     async def setup_hook(self):
+        # fail-closed slash inventory gate (casu-clown lane C):
+        # top-level == {glitch,dsl,library,preset,palette,mu,
+        # ransom,dl} and /mu children == 25 (tree + registry).
+        # mismatch aborts the sync, not startup — the previously
+        # synced surface stays live rather than advertising a
+        # surface the router does not serve. clown import failure
+        # skips the gate so glitch keeps its isolation property.
+        if _clown_surface is not None:
+            try:
+                problems = _clown_surface.slash_inventory_problems(
+                    self.tree)
+            except Exception:
+                log.exception("slash inventory check crashed; "
+                              "aborting slash sync (fail-closed)")
+                return
+            if problems:
+                log.error("slash inventory mismatch, aborting "
+                          "slash sync (fail-closed): %s",
+                          "; ".join(problems))
+                return
         guild = discord.Object(id=int(GUILD_ID)) if GUILD_ID else None
         if guild:
             self.tree.copy_global_to(guild=guild)
