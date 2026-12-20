@@ -1,0 +1,596 @@
+{
+  "toy": "glitch",
+  "version": "1.0.0",
+  "kind": "native",
+  "base_url": "http://127.0.0.1:8000",
+  "base_url_env": "GIGGLE_API_URL",
+  "auth": {
+    "scheme": "bearer",
+    "secret_env": "GIGGLE_API_TOKEN"
+  },
+  "timeout_s": 120,
+  "note": "native adapter toy (PLATFORM-SPEC.md 8.1): gigglebitch-api unchanged, slash-only exactly as today (no keyword forms invented), guild any, cooldown 0 (today's behavior, now explicit). param shapes/defaults/autocomplete sources verbatim from the bot.py decorators; autocomplete source names keep bot.py's own-vs-all distinction (preset vs preset_name, image_id vs library_id, palette_name). builder threads stay adapter-owned, not a generic listener.",
+  "slash_groups": [
+    {
+      "path": [
+        "library"
+      ],
+      "desc": "your glitch image library"
+    },
+    {
+      "path": [
+        "preset"
+      ],
+      "desc": "glitch presets — yours, the server's, and the shipped ones"
+    },
+    {
+      "path": [
+        "palette"
+      ],
+      "desc": "custom ascii palettes — yours, the server's, and the shipped ones"
+    }
+  ],
+  "commands": [
+    {
+      "name": "glitch",
+      "desc": "glitch an image with gigglebitch",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "glitch"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "image",
+          "type": "attachment",
+          "help": "upload an image to glitch (or use image_id instead)"
+        },
+        {
+          "name": "image_id",
+          "type": "str",
+          "help": "reglitch a stored library image, e.g. tower/vhs_ghost",
+          "autocomplete": "image_id"
+        },
+        {
+          "name": "preset",
+          "type": "str",
+          "help": "a preset name (or leave blank and use dsl instead)",
+          "autocomplete": "preset"
+        },
+        {
+          "name": "dsl",
+          "type": "str",
+          "help": "inline .glitch dsl, one layer per line (or leave blank and use a preset)"
+        },
+        {
+          "name": "seed",
+          "type": "int",
+          "help": "seed for the random ranges — same preset + seed = same image",
+          "default": 343
+        },
+        {
+          "name": "id",
+          "type": "str",
+          "help": "id to store a fresh upload under, e.g. tower (storing opts in; auto gig-xxxxxx if blank)"
+        },
+        {
+          "name": "slug",
+          "type": "str",
+          "help": "name for this iteration, e.g. wet_socks (naming it stores it; preset name / dsl hash if blank)"
+        },
+        {
+          "name": "save",
+          "type": "bool",
+          "help": "store this render in your library (true) — otherwise the render is ephemeral",
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "dsl",
+      "desc": "gigglebitch dsl cheat sheet — full sheet, or help on one filter/blend/palette/sub/alias",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "dsl"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "query",
+          "type": "str",
+          "help": "an effect, blend, palette or detector — or blend, fade, syntax, blends, palettes, detectors",
+          "autocomplete": "dsl_query"
+        }
+      ]
+    },
+    {
+      "name": "library.add",
+      "desc": "add an image directly to a library, no render",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "library",
+            "add"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "image",
+          "type": "attachment",
+          "help": "the image to store",
+          "required": true
+        },
+        {
+          "name": "id",
+          "type": "str",
+          "help": "id to store it under, e.g. tower (auto gig-xxxxxx if blank)"
+        },
+        {
+          "name": "scope",
+          "type": "choice",
+          "help": "your library, or this server's library directly (server only)",
+          "choices": [
+            "user",
+            "server",
+            "global"
+          ],
+          "default": "user",
+          "choice_labels": {
+            "user": "yours",
+            "server": "server",
+            "global": "global"
+          }
+        }
+      ]
+    },
+    {
+      "name": "library.list",
+      "desc": "list your library entries (and the server's, if in a server)",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "library",
+            "list"
+          ],
+          "top_level": true
+        }
+      },
+      "params": []
+    },
+    {
+      "name": "library.show",
+      "desc": "show a stored library image",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "library",
+            "show"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "str",
+          "help": "the library id, e.g. tower/vhs_ghost",
+          "required": true,
+          "autocomplete": "image_id"
+        }
+      ]
+    },
+    {
+      "name": "library.delete",
+      "desc": "delete one of your library entries",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "library",
+            "delete"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "str",
+          "help": "the library id to delete",
+          "required": true,
+          "autocomplete": "library_id"
+        }
+      ]
+    },
+    {
+      "name": "library.share",
+      "desc": "contribute one of your library entries to this server's library",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "library",
+            "share"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "str",
+          "help": "the library id to share",
+          "required": true,
+          "autocomplete": "library_id"
+        },
+        {
+          "name": "copy",
+          "type": "bool",
+          "help": "gift it and walk away: a detached copy that stays even if you delete your own",
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "library.unshare",
+      "desc": "remove one of your entries from this server's library",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "library",
+            "unshare"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "str",
+          "help": "the library id to unshare",
+          "required": true,
+          "autocomplete": "library_id"
+        }
+      ]
+    },
+    {
+      "name": "preset.save",
+      "desc": "save a dsl as one of your own presets",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "preset",
+            "save"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "name",
+          "type": "str",
+          "help": "preset name, lowercase letters/digits/_/-",
+          "required": true
+        },
+        {
+          "name": "dsl",
+          "type": "str",
+          "help": "the dsl, one layer per line",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "preset.list",
+      "desc": "list presets — yours first, then the server's, then the shipped ones",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "preset",
+            "list"
+          ],
+          "top_level": true
+        }
+      },
+      "params": []
+    },
+    {
+      "name": "preset.delete",
+      "desc": "delete one of your presets",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "preset",
+            "delete"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "name",
+          "type": "str",
+          "help": "the preset name to delete",
+          "required": true,
+          "autocomplete": "preset_name"
+        }
+      ]
+    },
+    {
+      "name": "preset.share",
+      "desc": "contribute one of your presets to this server's presets",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "preset",
+            "share"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "name",
+          "type": "str",
+          "help": "the preset name to share",
+          "required": true,
+          "autocomplete": "preset_name"
+        }
+      ]
+    },
+    {
+      "name": "preset.build",
+      "desc": "build a preset with me, turn by turn, in a private thread",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "preset",
+            "build"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "image",
+          "type": "attachment",
+          "help": "optional: upload an image to preview on (or use image_id instead)"
+        },
+        {
+          "name": "image_id",
+          "type": "str",
+          "help": "optional: preview on a stored library image, e.g. tower/vhs_ghost",
+          "autocomplete": "image_id"
+        }
+      ]
+    },
+    {
+      "name": "palette.save",
+      "desc": "save a custom ascii palette (characters darkest to brightest)",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "palette",
+            "save"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "name",
+          "type": "str",
+          "help": "palette name, lowercase letters/digits/_/-",
+          "required": true
+        },
+        {
+          "name": "characters",
+          "type": "str",
+          "help": "the characters, darkest to brightest, 2–64 chars — e.g. ' .#@'",
+          "required": true
+        },
+        {
+          "name": "default_mode",
+          "type": "choice",
+          "help": "default reading mode for this palette (a palette_mode= on the line overrides it)",
+          "choices": [
+            "ramp",
+            "density",
+            "second",
+            "bag"
+          ],
+          "choice_labels": {
+            "ramp": "ramp — characters in written order (default)",
+            "density": "density — engine sorts by measured ink",
+            "second": "second — second detector picks within a band",
+            "bag": "bag — brightness sets the odds"
+          }
+        }
+      ]
+    },
+    {
+      "name": "palette.list",
+      "desc": "list palettes — yours first, then the server's, then the shipped ones",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "palette",
+            "list"
+          ],
+          "top_level": true
+        }
+      },
+      "params": []
+    },
+    {
+      "name": "palette.delete",
+      "desc": "delete one of your custom palettes",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "palette",
+            "delete"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "name",
+          "type": "str",
+          "help": "the palette name to delete",
+          "required": true,
+          "autocomplete": "palette_name"
+        }
+      ]
+    },
+    {
+      "name": "palette.share",
+      "desc": "contribute one of your palettes to this server's palettes",
+      "aliases": [],
+      "gate": "anyone",
+      "cooldown_user": 0,
+      "cooldown_channel": 0,
+      "heavy": false,
+      "guild_scope": "any",
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "palette",
+            "share"
+          ],
+          "top_level": true
+        }
+      },
+      "params": [
+        {
+          "name": "name",
+          "type": "str",
+          "help": "the palette name to share",
+          "required": true,
+          "autocomplete": "palette_name"
+        }
+      ]
+    }
+  ],
+  "listeners": []
+}

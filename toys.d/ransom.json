@@ -1,0 +1,120 @@
+{
+  "auth": {
+    "header": "X-Ransom-Service-Token",
+    "scheme": "header-token",
+    "secret_env": "RANSOM_SERVICE_TOKEN"
+  },
+  "base_url": "https://ransom.casuconsulto.click",
+  "base_url_env": "RANSOM_API_URL",
+  "commands": [
+    {
+      "aliases": [],
+      "cooldown_channel": 0,
+      "cooldown_user": 10,
+      "desc": "splice a sentence out of other artists' stems — audio ransom note",
+      "gate": "anyone",
+      "guild_scope": "env-guild",
+      "heavy": false,
+      "name": "ransom",
+      "params": [
+        {
+          "help": "the sentence to splice; word[param=val] per-word params ok (gap/speed/hold/pitch/gain/artist)",
+          "name": "text",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "help": "bias word picks toward this artist (optional)",
+          "name": "artist",
+          "type": "str"
+        },
+        {
+          "default": 0,
+          "help": "seed for word choices — same text + seed = same note",
+          "name": "seed",
+          "type": "int"
+        },
+        {
+          "default": false,
+          "help": "also list every word's source (artist — song)",
+          "name": "sources",
+          "type": "bool"
+        },
+        {
+          "default": 0.0,
+          "help": "extra silence between words, seconds (-0.05..1.0, default 0)",
+          "max": 1.0,
+          "min": -0.05,
+          "name": "gap",
+          "type": "float"
+        },
+        {
+          "default": 0.0,
+          "help": "global pitch shift, semitones (-12..12, default 0)",
+          "max": 12.0,
+          "min": -12.0,
+          "name": "pitch",
+          "type": "float"
+        },
+        {
+          "default": 0.0,
+          "help": "random per-word pitch wobble, semitones (0..6, default 0)",
+          "max": 6.0,
+          "min": 0.0,
+          "name": "pitch_vary",
+          "type": "float"
+        },
+        {
+          "choices": [
+            "rubberband",
+            "ffmpeg",
+            "phasevocoder"
+          ],
+          "default": "rubberband",
+          "help": "stretch engine (default rubberband)",
+          "name": "engine",
+          "type": "choice"
+        },
+        {
+          "choices": [
+            "model",
+            "constant"
+          ],
+          "default": "model",
+          "help": "word timing: model or constant (default model)",
+          "name": "timing",
+          "type": "choice"
+        },
+        {
+          "default": 1.0,
+          "help": "timing model speechiness (0..2, default 1.0)",
+          "max": 2.0,
+          "min": 0.0,
+          "name": "speechiness",
+          "type": "float"
+        },
+        {
+          "default": true,
+          "help": "extend word boundaries into the stem (default true)",
+          "name": "boundary_extend",
+          "type": "bool"
+        }
+      ],
+      "surface": {
+        "keyword": false,
+        "slash": {
+          "path": [
+            "ransom"
+          ],
+          "top_level": true
+        }
+      }
+    }
+  ],
+  "kind": "native",
+  "listeners": [],
+  "note": "native adapter toy (PLATFORM-SPEC.md 8.2): audio-ransom-note unchanged, slash-only exactly as today (no keyword form invented), env-guild scope is RANSOM_GUILD_ONLY/RANSOM_GUILD_ID fail-closed semantics, cooldown_user 10 is bot.py RANSOM_COOLDOWN_S. param shapes/defaults/ranges verbatim from the bot.py /ransom decorator.",
+  "timeout_s": 90,
+  "toy": "ransom",
+  "version": "1.0.0"
+}

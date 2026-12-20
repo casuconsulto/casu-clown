@@ -1,0 +1,65 @@
+{
+  "auth": {
+    "scheme": "hmac",
+    "secret_env": "MU_TOY_DL_SECRET"
+  },
+  "base_url": "http://127.0.0.1:8026",
+  "commands": [
+    {
+      "aliases": [],
+      "cooldown_channel": 30,
+      "cooldown_user": 60,
+      "desc": "download public web multimedia as attachment (facebook/instagram/youtube/…; /dl slash too)",
+      "gate": "anyone",
+      "guild_scope": "clown-guild",
+      "heavy": true,
+      "name": "dl",
+      "params": [
+        {
+          "help": "public post/reel/story/media url",
+          "name": "url",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "choices": [
+            "auto",
+            "video",
+            "audio",
+            "image",
+            "text"
+          ],
+          "default": "auto",
+          "help": "auto/video/audio/image/text",
+          "name": "format",
+          "slash_choices": [
+            "auto",
+            "video",
+            "image",
+            "text",
+            "audio"
+          ],
+          "slash_help": "auto (default), video, audio (mp3), image, text (post as markdown)",
+          "type": "choice"
+        }
+      ],
+      "slash_desc": "download public web multimedia as attachment (fb/ig/yt/…)",
+      "surface": {
+        "keyword": true,
+        "slash": {
+          "path": [
+            "dl"
+          ],
+          "top_level": true
+        }
+      }
+    }
+  ],
+  "interim_in_process": true,
+  "kind": "service",
+  "listeners": [],
+  "note": "service kind per PLATFORM-SPEC.md 8.3, but in-process until extraction: clown/dl.py still runs inside the clown behind this manifest, and the base_url/secret are the extraction target, not yet live. desc/help/choices are the command_table row (keyword surface); slash_desc/slash_help/slash_choices preserve bot.py's exact /dl slash wording and choice order where they differ.",
+  "timeout_s": 180,
+  "toy": "dl",
+  "version": "1.0.0"
+}

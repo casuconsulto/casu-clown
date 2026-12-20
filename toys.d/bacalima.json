@@ -1,0 +1,22 @@
+{
+  "auth": {
+    "scheme": "bearer",
+    "secret_env": "BACALIMA_SERVICE_TOKEN"
+  },
+  "commands": [],
+  "kind": "async",
+  "listeners": [
+    {
+      "attachment_kinds": [
+        "audio"
+      ],
+      "caption_passthrough": true,
+      "channel_id_env": "BACALIMA_CHANNEL_ID",
+      "kind": "channel-attachments"
+    }
+  ],
+  "note": "async channel toy (PLATFORM-SPEC.md 8.4): listener only, no verbs are invented. today mu enqueues from bot.py to the gigglebitch-api relay; queue + relay move to the clown in phase 4. bot-author nuance flagged in spec 10: today the enqueue hook runs before the bot-author check and only excludes mu itself; the uniform router loop guard would stop bot-posted audio being transcribed.",
+  "timeout_s": 15,
+  "toy": "bacalima",
+  "version": "1.0.0"
+}

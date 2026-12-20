@@ -1,0 +1,12 @@
+{
+  "commands": [],
+  "exclude": [
+    "dl"
+  ],
+  "generated_from": "command_table",
+  "kind": "core",
+  "listeners": [],
+  "note": "in-process core verbs (PLATFORM-SPEC.md 8.5): rows are generated from clown/command_table.py COMMANDS at load so table and manifest cannot drift. exclude dl because the dl row still lives in COMMANDS (keyword :dl rides the table today) while toys.d/dl.json declares it as its own toy; without the exclusion the merge would refuse one as a collision. tacitus operator declarations are not core and are not generated here.",
+  "toy": "clown-core",
+  "version": "1.0.0"
+}
