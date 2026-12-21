@@ -1,5 +1,7 @@
 # casu-clown — index
 
+what it is: mu the clown: discord toy-platform bot.
+
 agents: read this first. generated 2026-12-20 from deploy-budget registry + directory listing (casu doctor debt batch); edit freely, facts over prose.
 
 readme heading: casu-clown (mu)
