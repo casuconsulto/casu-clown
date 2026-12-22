@@ -53,3 +53,12 @@ tests). test_router.py: dl service invoke via fake transport
 (no in-process handler, :8028), health polling degraded->down
 at 3 failures, circuit-open short-circuit with no cooldown
 burn, plug toy segments, recovery reset.
+
+## 2026-12-21 — glitch/ransom adapter move
+
+full suite: 120 passed, 1 failed (same pre-existing passive
+regice). test_dsl.py script-style: 34 pass, 4 FAIL, then crash
+on missing _get_cheat_sheet — identical to 2026-12-20 baseline.
+slash inventory verified against real bot tree after move:
+top-level {dl,dsl,glitch,library,mu,palette,preset,ransom},
+/mu 25 children, surface hash unchanged.

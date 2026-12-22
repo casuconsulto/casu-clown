@@ -11,6 +11,7 @@ import unittest
 import wave
 
 import bot
+from clown.toys import ransom as adapter
 
 
 def make_wav(seconds=0.5, rate=16000, amp=20000):
@@ -58,33 +59,33 @@ class TestRansomCommand(unittest.TestCase):
             ["model", "constant"])
 
     def test_guild_gate_fail_closed(self):
-        old_only, old_id = bot.RANSOM_GUILD_ONLY, bot.RANSOM_GUILD_ID
+        old_only, old_id = adapter.RANSOM_GUILD_ONLY, adapter.RANSOM_GUILD_ID
         try:
-            bot.RANSOM_GUILD_ONLY, bot.RANSOM_GUILD_ID = True, "123"
-            self.assertTrue(bot._ransom_allowed(123))
-            self.assertFalse(bot._ransom_allowed(999))
-            self.assertFalse(bot._ransom_allowed(None))
-            bot.RANSOM_GUILD_ID = ""
-            self.assertFalse(bot._ransom_allowed(123))
-            bot.RANSOM_GUILD_ONLY = False
-            self.assertTrue(bot._ransom_allowed(None))
+            adapter.RANSOM_GUILD_ONLY, adapter.RANSOM_GUILD_ID = True, "123"
+            self.assertTrue(adapter._ransom_allowed(123))
+            self.assertFalse(adapter._ransom_allowed(999))
+            self.assertFalse(adapter._ransom_allowed(None))
+            adapter.RANSOM_GUILD_ID = ""
+            self.assertFalse(adapter._ransom_allowed(123))
+            adapter.RANSOM_GUILD_ONLY = False
+            self.assertTrue(adapter._ransom_allowed(None))
         finally:
-            bot.RANSOM_GUILD_ONLY, bot.RANSOM_GUILD_ID = old_only, old_id
+            adapter.RANSOM_GUILD_ONLY, adapter.RANSOM_GUILD_ID = old_only, old_id
 
     def test_cooldown(self):
-        bot._ransom_last.clear()
-        self.assertEqual(bot._ransom_cooldown_left(7, now=1000.0), 0.0)
-        bot._ransom_last[7] = 1000.0
-        self.assertGreater(bot._ransom_cooldown_left(7, now=1005.0), 0.0)
+        adapter._ransom_last.clear()
+        self.assertEqual(adapter._ransom_cooldown_left(7, now=1000.0), 0.0)
+        adapter._ransom_last[7] = 1000.0
+        self.assertGreater(adapter._ransom_cooldown_left(7, now=1005.0), 0.0)
         self.assertEqual(
-            bot._ransom_cooldown_left(7, now=1000.0 + bot.RANSOM_COOLDOWN_S),
+            adapter._ransom_cooldown_left(7, now=1000.0 + adapter.RANSOM_COOLDOWN_S),
             0.0)
-        bot._ransom_last.clear()
+        adapter._ransom_last.clear()
         # oz dec 14: owner + admin role get 0 cooldown
-        bot._ransom_last[7] = 1000.0
+        adapter._ransom_last[7] = 1000.0
         self.assertEqual(
-            bot._ransom_cooldown_left(7, now=1001.0, exempt=True), 0.0)
-        bot._ransom_last.clear()
+            adapter._ransom_cooldown_left(7, now=1001.0, exempt=True), 0.0)
+        adapter._ransom_last.clear()
 
         class Role:
             def __init__(self, name):
@@ -97,44 +98,44 @@ class TestRansomCommand(unittest.TestCase):
         class Guild:
             owner_id = 99
 
-        self.assertTrue(bot._cooldown_exempt(User(99), Guild()))
-        self.assertTrue(bot._cooldown_exempt(User(1, ("Admin",)), Guild()))
-        self.assertFalse(bot._cooldown_exempt(User(1, ("mod",)), Guild()))
-        self.assertFalse(bot._cooldown_exempt(User(1), None))
+        self.assertTrue(adapter._cooldown_exempt(User(99), Guild()))
+        self.assertTrue(adapter._cooldown_exempt(User(1, ("Admin",)), Guild()))
+        self.assertFalse(adapter._cooldown_exempt(User(1, ("mod",)), Guild()))
+        self.assertFalse(adapter._cooldown_exempt(User(1), None))
 
     def test_waveform_shape(self):
-        wf = base64.b64decode(bot._ransom_waveform(make_wav()))
+        wf = base64.b64decode(adapter._ransom_waveform(make_wav()))
         self.assertEqual(len(wf), 64)
         self.assertTrue(all(0 <= b <= 255 for b in wf))
         self.assertGreater(max(wf), 100)  # real signal, not flat
         # garbage in -> flat fallback, still valid base64 bytes
-        wf2 = base64.b64decode(bot._ransom_waveform(b"not a wav"))
+        wf2 = base64.b64decode(adapter._ransom_waveform(b"not a wav"))
         self.assertEqual(len(wf2), 64)
 
     def test_note_names_skipped(self):
-        note = bot._ransom_note(
+        note = adapter._ransom_note(
             {"said": 3, "total": 5, "skipped": ["xyzzy", "plugh"]})
         self.assertIn("3/5", note)
         self.assertIn("xyzzy", note)
         self.assertIn("plugh", note)
-        clean = bot._ransom_note({"said": 2, "total": 2, "skipped": []})
+        clean = adapter._ransom_note({"said": 2, "total": 2, "skipped": []})
         self.assertNotIn("can't say", clean)
 
     def test_note_echoes_input_and_expansion(self):
-        note = bot._ransom_note(
+        note = adapter._ransom_note(
             {"said": 3, "total": 3, "skipped": [],
              "words": [{"token": "three"}, {"token": "hundred"},
                        {"token": "forty"}]}, "343")
         self.assertIn("> 343", note)
         self.assertIn("> three hundred forty", note)
-        plain = bot._ransom_note(
+        plain = adapter._ransom_note(
             {"said": 1, "total": 1, "skipped": [],
              "words": [{"token": "hello"}]}, "hello")
         self.assertEqual(plain.count("> hello"), 1)
 
 
     def test_body_forwards_all_params(self):
-        body = bot._ransom_body(
+        body = adapter._ransom_body(
             "we[gap=0.5] have your attention", " Adele ", 7, 0.2,
             -3.0, 1.5, "ffmpeg", "constant", 0.5, False)
         self.assertEqual(body, {
@@ -144,7 +145,7 @@ class TestRansomCommand(unittest.TestCase):
             "engine": "ffmpeg", "timing": "constant",
             "speechiness": 0.5, "boundary_extend": False,
             "artist": "Adele"})
-        bare = bot._ransom_body("hello", None, 0, 0.0, 0.0, 0.0,
+        bare = adapter._ransom_body("hello", None, 0, 0.0, 0.0, 0.0,
                                 "rubberband", "model", 1.0, True)
         self.assertNotIn("artist", bare)
 
@@ -159,7 +160,7 @@ class TestRansomCommand(unittest.TestCase):
             {"token": "attention", "skipped": False,
              "artist": "Tommy Wright III", "song": "Gangsta",
              "confidence": 0.5, "flagged_fallback": True}]}
-        chunks = bot._ransom_sources(payload)
+        chunks = adapter._ransom_sources(payload)
         self.assertEqual(len(chunks), 1)
         self.assertIn("`we` — Adele — Hello (conf 0.91)", chunks[0])
         self.assertIn("`xyzzy` — skipped", chunks[0])
@@ -172,7 +173,7 @@ class TestRansomCommand(unittest.TestCase):
              "song": "A Fairly Long Song Title Here",
              "confidence": 0.5, "flagged_fallback": False}
             for i in range(60)]}
-        chunks = bot._ransom_sources(payload)
+        chunks = adapter._ransom_sources(payload)
         self.assertGreater(len(chunks), 1)
         self.assertTrue(all(len(c) <= 1900 for c in chunks))
 
@@ -183,7 +184,7 @@ class TestRansomCommand(unittest.TestCase):
             def json(self):
                 return {"error": "word-params: unknown param 'bogus' "
                                  "in token 'we[bogus=1]'"}
-        self.assertIn("we[bogus=1]", bot._ransom_error(FakeResp()))
+        self.assertIn("we[bogus=1]", adapter._ransom_error(FakeResp()))
 
 
 if __name__ == "__main__":

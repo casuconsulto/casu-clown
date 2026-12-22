@@ -76,21 +76,22 @@ class FakeResp:
 def main():
     reg = json.loads((HERE / "primitives.json").read_text(encoding="utf-8"))
     sheet = (HERE / "DSL-CHEAT-SHEET.md").read_text(encoding="utf-8")
-    bot_src = (HERE / "bot.py").read_text(encoding="utf-8")
+    bot_src = (HERE / "clown" / "toys" / "glitch.py").read_text(encoding="utf-8")
     readme = (HERE / "README.md").read_text(encoding="utf-8")
 
     # ---- resolution, pure functions on the registry ----
     sys.path.insert(0, str(HERE))
     os.environ.setdefault("DISCORD_TOKEN", "x")
     import bot
+    from clown.toys import glitch as adapter
 
-    a = bot._resolve_dsl_query(reg, "scanline")
+    a = adapter._resolve_dsl_query(reg, "scanline")
     check("effect: scanline detail has bands + default 12",
           "bands" in a and "12" in a and "scanline" in a, a[:200])
-    a = bot._resolve_dsl_query(reg, "overlay")
+    a = adapter._resolve_dsl_query(reg, "overlay")
     check("blend: overlay detail",
           "overlay" in a and "darkens darks" in a and "fade" in a, a[:200])
-    a = bot._resolve_dsl_query(reg, "wet_socks")
+    a = adapter._resolve_dsl_query(reg, "wet_socks")
     check("palette: wet_socks detail",
           "wet_socks" in a and "palette" in a, a[:200])
     # palette characters come from the vendored palettes.json (the
@@ -99,27 +100,27 @@ def main():
     _vendored = json.loads((HERE / "palettes.json").read_text(encoding="utf-8"))
     _engine_palettes = _vendored["palettes"]
     check("bot palette chars == vendored palettes.json (16, registry names)",
-          bot._PALETTE_CHARS == _engine_palettes
-          and len(bot._PALETTE_CHARS) == len(reg["palettes"]) == 16
-          and set(bot._PALETTE_CHARS) == set(reg["palettes"]),
-          f"bot={len(bot._PALETTE_CHARS)} vendored={len(_engine_palettes)}")
+          adapter._PALETTE_CHARS == _engine_palettes
+          and len(adapter._PALETTE_CHARS) == len(reg["palettes"]) == 16
+          and set(adapter._PALETTE_CHARS) == set(reg["palettes"]),
+          f"bot={len(adapter._PALETTE_CHARS)} vendored={len(_engine_palettes)}")
     check("palette answer shows exact characters, darkest to brightest",
-          all(f"`{_engine_palettes[p]}`" in bot._resolve_dsl_query(reg, p)
+          all(f"`{_engine_palettes[p]}`" in adapter._resolve_dsl_query(reg, p)
               for p in reg["palettes"]),
-          "wet_socks: " + bot._resolve_dsl_query(reg, "wet_socks")[:200])
-    a = bot._resolve_dsl_query(reg, "palettes")
+          "wet_socks: " + adapter._resolve_dsl_query(reg, "wet_socks")[:200])
+    a = adapter._resolve_dsl_query(reg, "palettes")
     check("palettes list shows every palette's exact characters",
           all(f"`{_engine_palettes[p]}`" in a for p in reg["palettes"])
           and len(a) < 2000, f"{len(a)} chars")
     check("cheat sheet palette table matches the engine",
           "` .:-=+*#%@`" in sheet and "`  əɪʊæɔŋʃ`" in sheet
           and "`  ~`" in sheet, "")
-    a = bot._resolve_dsl_query(reg, "edges")
+    a = adapter._resolve_dsl_query(reg, "edges")
     check("edges answers both meanings (effect + detector)",
           "edge detection" in a and "where detail is" in a, a[:200])
     check("edges is suggested once, not twice",
-          bot._dsl_all_names(reg).count("edges") == 1, "")
-    a = bot._resolve_dsl_query(reg, "fade")
+          adapter._dsl_all_names(reg).count("edges") == 1, "")
+    a = adapter._resolve_dsl_query(reg, "fade")
     check("fade: all 20 blends, blend is the fade type, default normal 1.0",
           all(f"`{b['name']}`" in a for b in reg["blends"])
           and "the blend name is the fade type" in a
@@ -128,49 +129,49 @@ def main():
     check("fade: secondary controls from the registry",
           "feedback decay" in a and "ghost_ascii dim" in a
           and "glyph_opacity" in a and "channel_smear mode" in a, "")
-    a = bot._resolve_dsl_query(reg, "syntax")
+    a = adapter._resolve_dsl_query(reg, "syntax")
     check("syntax: dsl_syntax line",
           "one line = one layer" in a and "max 20 layers" in a, a[:150])
-    a = bot._resolve_dsl_query(reg, "blends")
+    a = adapter._resolve_dsl_query(reg, "blends")
     check("blends list: all 20 names",
           all(b["name"] in a for b in reg["blends"]), "")
-    a = bot._resolve_dsl_query(reg, "palettes")
+    a = adapter._resolve_dsl_query(reg, "palettes")
     check("palettes list: all 16 names",
           all(p in a for p in reg["palettes"]), "")
-    a = bot._resolve_dsl_query(reg, "detectors")
+    a = adapter._resolve_dsl_query(reg, "detectors")
     check("detectors list: all 4 names",
           all(d in a for d in reg["detectors"]), "")
-    a = bot._resolve_dsl_query(reg, "effects")
+    a = adapter._resolve_dsl_query(reg, "effects")
     check("effects list: all 29 names",
           all(e["name"] in a for e in reg["effects"]), "")
-    a = bot._resolve_dsl_query(reg, "scnaline")
+    a = adapter._resolve_dsl_query(reg, "scnaline")
     check("unknown typo suggests scanline",
           "no effect" in a and "scanline" in a, a[:200])
-    a = bot._resolve_dsl_query(reg, "zzzznothing")
+    a = adapter._resolve_dsl_query(reg, "zzzznothing")
     check("unknown name: no such effect + category hint",
           "no effect" in a and "/dsl query:blends" in a, a[:200])
     # ---- keywords resolve from the registry, like everything else ----
-    a = bot._resolve_dsl_query(reg, "layer")
+    a = adapter._resolve_dsl_query(reg, "layer")
     check("keyword: layer answers with the layer line shape",
           "layer <effect>" in a and "layer" in a, a[:200])
-    a = bot._resolve_dsl_query(reg, "use")
+    a = adapter._resolve_dsl_query(reg, "use")
     check("keyword: use answers (named layer + preset)",
           "use <name>" in a and "use preset" in a, a[:200])
-    a = bot._resolve_dsl_query(reg, "as")
+    a = adapter._resolve_dsl_query(reg, "as")
     check("keyword: as answers (names a layer)",
           "as <name>" in a, a[:200])
-    a = bot._resolve_dsl_query(reg, "mode")
+    a = adapter._resolve_dsl_query(reg, "mode")
     check("keyword: mode answers (palette reading modes)",
           "palette <name> mode" in a and "density" in a, a[:200])
-    a = bot._resolve_dsl_query(reg, "syntax")
+    a = adapter._resolve_dsl_query(reg, "syntax")
     check("syntax: example is the dsl (layer lines, no param=value)",
           "layer channel_shift" in a and "amount=" not in a and "| screen" not in a,
           a[:300])
     check("keyword names in autocomplete/suggestions",
-          all(k in bot._dsl_all_names(reg) for k in
+          all(k in adapter._dsl_all_names(reg) for k in
               ["layer", "use", "as", "block", "alias", "?", "blend", "fade", "mode"]), "")
     check("every answer under 2000 chars",
-          all(len(bot._resolve_dsl_query(reg, q)) < 2000 for q in
+          all(len(adapter._resolve_dsl_query(reg, q)) < 2000 for q in
               ["scanline", "ascii", "ghost_ascii", "fade", "syntax", "blends",
                "palettes", "detectors", "effects", "overlay", "wet_socks", "help",
                "layer", "use", "as", "block", "alias", "?", "mode"]),
@@ -190,7 +191,7 @@ def main():
               "version 2" not in text and "the old format" not in text
               and "old dsl" not in text.lower(), "")
     check("help overview names examples",
-          "help scanline" in bot._DSL_HELP_OVERVIEW and "/dsl" in bot._DSL_HELP_OVERVIEW, "")
+          "help scanline" in adapter._DSL_HELP_OVERVIEW and "/dsl" in adapter._DSL_HELP_OVERVIEW, "")
 
     # ---- fade wording: nowhere in the bot or docs ----
     for label, text in [("bot.py", bot_src), ("cheat sheet", sheet), ("README", readme)]:
@@ -212,8 +213,8 @@ def main():
     async def _cheat_down():
         async def _raise(path, params=None):
             raise RuntimeError("api down")
-        bot._api_get = _raise
-        return await bot._get_cheat_sheet()
+        adapter._api_get = _raise
+        return await adapter._get_cheat_sheet()
 
     check("cheat sheet falls back to the vendored file when the api is down",
           asyncio.run(_cheat_down()) == sheet, "")
@@ -221,8 +222,8 @@ def main():
     async def _cheat_up():
         async def _serve(path, params=None):
             return FakeResp(200, text="live sheet from the api")
-        bot._api_get = _serve
-        return await bot._get_cheat_sheet()
+        adapter._api_get = _serve
+        return await adapter._get_cheat_sheet()
 
     check("cheat sheet prefers the api when it answers",
           asyncio.run(_cheat_up()) == "live sheet from the api", "")
@@ -231,24 +232,24 @@ def main():
         async def _serve(path, params=None):
             return FakeResp(200, {"palettes": [
                 {"name": "dense", "chars": " .:-=+*#%@", "source": "global"}]})
-        bot._api_get = _serve
-        bot._PALETTE_CACHE = {"at": 0.0}
-        await bot._refresh_palette_chars()
-        return dict(bot._PALETTE_CHARS)
+        adapter._api_get = _serve
+        adapter._PALETTE_CACHE = {"at": 0.0}
+        await adapter._refresh_palette_chars()
+        return dict(adapter._PALETTE_CHARS)
 
     got = asyncio.run(_pal_refresh())
     check("palette refresh from the api replaces the vendored chars",
           got.get("dense") == " .:-=+*#%@", f"{got.get('dense')!r}")
-    bot._PALETTE_CHARS = bot._load_palette_chars()
+    adapter._PALETTE_CHARS = adapter._load_palette_chars()
 
     # ---- bot answers from the blends batch (moved from test_blends) ----
-    a = bot._resolve_dsl_query(reg, "blend")
+    a = adapter._resolve_dsl_query(reg, "blend")
     check("bot: query blend lists all 20 blends",
           all(b["name"] in a for b in reg["blends"]), f"{len(a)} chars")
-    a = bot._resolve_dsl_query(reg, "fade")
+    a = adapter._resolve_dsl_query(reg, "fade")
     check("bot: query fade lists all 20 blends too",
           all(b["name"] in a for b in reg["blends"]), f"{len(a)} chars")
-    a = bot._resolve_dsl_query(reg, "soft_light")
+    a = adapter._resolve_dsl_query(reg, "soft_light")
     check("bot: query soft_light has its detail",
           "soft_light" in a and "softly" in a, a[:200])
 
@@ -263,7 +264,7 @@ def main():
     alpha = "abcdefghijklmnopqrstuvwxyz"
     customs = {"alphabet2": {"name": "alphabet2", "chars": alpha,
                              "source": "user", "default_mode": "density"}}
-    a = bot._resolve_dsl_query(reg, "alphabet2", customs)
+    a = adapter._resolve_dsl_query(reg, "alphabet2", customs)
     check("bot: /dsl query for a custom palette shows its default mode",
           "alphabet2" in a and alpha in a and "density" in a, a[:300])
 
@@ -299,14 +300,14 @@ def main():
 
     # ---- custom-palette queries (moved from test_palettes.py) ----
     customs = {"inkblot": {"name": "inkblot", "chars": " .#@", "source": "user"}}
-    a = bot._resolve_dsl_query(reg, "inkblot", customs)
+    a = adapter._resolve_dsl_query(reg, "inkblot", customs)
     check("/dsl query:<custom palette> answers with its characters",
           "inkblot" in a and " .#@" in a and "custom" in a, a[:200])
-    a = bot._resolve_dsl_query(reg, "palettes", customs)
+    a = adapter._resolve_dsl_query(reg, "palettes", customs)
     check("/dsl query:palettes lists customs with characters",
           "inkblot" in a and " .#@" in a, a[:300])
     check("bot /dsl autocomplete includes custom palette names",
-          "inkblot" in bot._dsl_all_names(reg, customs), "")
+          "inkblot" in adapter._dsl_all_names(reg, customs), "")
 
     # ---- /dsl in the command tree, query optional ----
     env = dict(os.environ, DISCORD_TOKEN="x", GIGGLE_API_URL="http://127.0.0.1:8000")
@@ -330,12 +331,12 @@ def main():
         calls["n"] += 1
         return FakeResp(200, reg)
 
-    bot._api_get = fake_get
-    bot._REGISTRY_CACHE = {"at": 0.0, "data": None}
+    adapter._api_get = fake_get
+    adapter._REGISTRY_CACHE = {"at": 0.0, "data": None}
 
     async def cache_check():
-        r1 = await bot._get_registry()
-        r2 = await bot._get_registry()
+        r1 = await adapter._get_registry()
+        r2 = await adapter._get_registry()
         return r1 is r2
 
     check("registry fetch cached (60s)",
@@ -360,9 +361,9 @@ def main():
             raise AssertionError("turn was called for a help message")
         return FakeResp(200, {"dsl": session["dsl"], "model": "x", "turns": 1})
 
-    bot._api_get = fake_get2
-    bot._api_post = fake_post
-    bot._REGISTRY_CACHE = {"at": time.monotonic(), "data": reg}
+    adapter._api_get = fake_get2
+    adapter._api_post = fake_post
+    adapter._REGISTRY_CACHE = {"at": time.monotonic(), "data": reg}
 
     def make_message(text):
         channel = MagicMock(spec=discord.Thread)

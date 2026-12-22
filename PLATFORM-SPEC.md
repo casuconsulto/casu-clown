@@ -12,11 +12,11 @@ landed 2026-12-21: dl service extraction (§8.3, phase 3 — casu-dl
 own repo/process, loopback 127.0.0.1:8028; 8026 was already
 cads-preview on the box, manifest repointed), health polling +
 circuit breakers + plug health segments (phase 2 remainder).
-not landed: bacalima queue/relay rehome
-(§8.4, phase 4 — enqueue hook still in bot.py, pre-bot-guard,
-unchanged), native adapter code moves for glitch/ransom (§8.1/
-§8.2 — manifests are registration descriptors naming the bot.py
-adapter path; slash code not moved). repo rename to casu-clown
+native adapter code moves for glitch/ransom landed 2026-12-21
+(§8.1/§8.2 — clown/toys/glitch.py + clown/toys/ransom.py,
+bot.py 2010 -> ~420 lines gateway/surface/bacalima/dl-slash).
+not landed: bacalima queue/relay rehome (§8.4, phase 4 —
+enqueue hook still in bot.py, pre-bot-guard, unchanged). repo rename to casu-clown
 landed 2026-12-20. this document is the
 contract the build implements; where it disagrees with that draft,
 this wins for the platform shape and the draft wins for project

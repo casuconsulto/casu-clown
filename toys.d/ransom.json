@@ -1,5 +1,5 @@
 {
-  "adapter": "bot.py (ransom slash; native descriptor, code not moved lane C)",
+  "adapter": "clown/toys/ransom.py (native adapter; slash)",
   "auth": {
     "header": "X-Ransom-Service-Token",
     "scheme": "header-token",
@@ -12,7 +12,7 @@
       "aliases": [],
       "cooldown_channel": 0,
       "cooldown_user": 10,
-      "desc": "splice a sentence out of other artists' stems — audio ransom note",
+      "desc": "splice a sentence out of other artists' stems \u2014 audio ransom note",
       "gate": "anyone",
       "guild_scope": "env-guild",
       "heavy": false,
@@ -31,13 +31,13 @@
         },
         {
           "default": 0,
-          "help": "seed for word choices — same text + seed = same note",
+          "help": "seed for word choices \u2014 same text + seed = same note",
           "name": "seed",
           "type": "int"
         },
         {
           "default": false,
-          "help": "also list every word's source (artist — song)",
+          "help": "also list every word's source (artist \u2014 song)",
           "name": "sources",
           "type": "bool"
         },

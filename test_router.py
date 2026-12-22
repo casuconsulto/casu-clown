@@ -303,7 +303,7 @@ def test_seam_toys_endpoints_hmac():
         assert by_id["dice"]["verbs"] == ["roll"]
         assert by_id["dice"]["state"] == "up"
         assert by_id["glitch"]["state"] == "unknown"
-        assert by_id["glitch"]["adapter"].startswith("bot.py")
+        assert by_id["glitch"]["adapter"].startswith("clown/toys/glitch.py")
         assert len(by_id["dl"]["manifest_hash"]) == 64
         assert out["refused"] == [] and out["mu_children"] == 25
         assert out["counts"]["registered"] == 6
