@@ -332,9 +332,9 @@ def register(bot, clown_surface=None):
                 f"one note at a time — {left:.0f}s cooldown.", ephemeral=True)
             return
         if not RANSOM_SERVICE_TOKEN:
+            log.warning("ransom unavailable: no service token configured")
             await interaction.response.send_message(
-                "ransom is not wired up on this bot yet (no service token).",
-                ephemeral=True)
+                "ransom is unavailable right now.", ephemeral=True)
             return
         if not exempt:
             _ransom_last[interaction.user.id] = time.time()
