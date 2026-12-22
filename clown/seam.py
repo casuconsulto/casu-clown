@@ -1,12 +1,24 @@
-"""loopback hmac seam mu serves for tacitus/gitlog (spec §7.1, phase 5).
+"""loopback hmac seam mu serves for tacitus/gitlog + toys.
 
 127.0.0.1 only, no caddy route, no public surface. signature covers
 timestamp.nonce.method.path.body (same scheme as casu-discord-admin
-auth.go), 300s window, nonce replay cache, shared secret in mode-600
-env both sides (MU_CLOWN_SEAM_SECRET here, CLOWN_SEAM_SECRET in
-casu-discord-admin). unset secret = seam off, fail closed.
+auth.go), 300s window, nonce replay cache, secrets in mode-600 env
+both sides. unset secret = that principal is off, fail closed; the
+seam itself starts when any principal is configured.
 
-endpoints (all hmac, all json):
+auth split (PLATFORM-SPEC.md §6): secrets are per-relationship,
+never shared across them.
+  operator  MU_CLOWN_SEAM_SECRET (tacitus/gitlog) authorizes the
+            operator endpoints only.
+  toy       MU_TOY_<TOY>_SECRET authorizes only that toy's
+            register/post/jobs endpoints.
+a toy secret on an operator endpoint is a 401, and vice versa —
+a compromised toy cannot purge users or set cooldowns, and
+tacitus cannot impersonate a toy. enqueue
+(POST /clown/toys/<toy>/jobs) is router-internal: no secret
+authorizes it over http at all; bot.py enqueues in-process.
+
+operator endpoints (all hmac, all json):
   GET  /clown/healthz   heartbeat + counts + ai rooms + throttle
   POST /clown/flavor    {kind, ctx} -> {phrase}
   POST /clown/flavor/add {kind, text, by} -> {inserted}
@@ -24,21 +36,53 @@ endpoints (all hmac, all json):
   POST /clown/art-hide  {name, hide, by}
   GET  /clown/karma?user_id=
   GET  /clown/toys      registry summary (toys, verbs, hashes, refused)
-  POST /clown/toys/register {toy,version,manifest_hash,base_url}
-                        liveness/drift report only, cannot mint verbs
   POST /clown/toys/reload   re-read toys.d, last-known-good on refusal
+
+toy endpoints (that toy's secret only):
+  POST /clown/toys/register {toy,version,manifest_hash,base_url}
+                        liveness/drift report only, cannot mint verbs;
+                        the toy named in the payload must be the toy
+                        whose secret signed it
+  POST /clown/toys/bacalima/jobs       enqueue — internal only, 401
+                        over http for every secret (see above)
+  GET  /clown/toys/bacalima/jobs/next  claim (ttl, duplicate no-op)
+  POST /clown/toys/bacalima/jobs/ack   {message_id} -> drop
+  POST /clown/toys/bacalima/post       {content, reply_to_message_id}
+                        or {audio_base64, duration_secs}; relay as
+                        mu, channel-locked, 30/hour
 """
 
 import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 SEAM_PORT = int(os.environ.get("MU_CLOWN_SEAM_PORT", "8025"))
+# voice-variant post carries up to 2mb audio base64 (~2.7mb json);
+# the old 1mb cap would truncate it into a signature failure
+MAX_BODY_BYTES = 4 << 20
+
+_TOY_SECRET_ENV = re.compile(r"^MU_TOY_([A-Z][A-Z0-9_]*)_SECRET$")
+_TOY_PATH = re.compile(
+    r"^/clown/toys/([a-z][a-z0-9-]*)/(post|jobs|jobs/next|jobs/ack)$")
+
+
+def toy_secrets_from_environ(environ=None):
+    """{toy_id: secret} from MU_TOY_<TOY>_SECRET env vars.
+    toy ids are [a-z][a-z0-9-]*; env spells '-' as '_'
+    (MU_TOY_CLOWN_CORE_SECRET -> clown-core). empty = unset."""
+    env = os.environ if environ is None else environ
+    secrets = {}
+    for name, value in env.items():
+        match = _TOY_SECRET_ENV.match(name)
+        if match and value:
+            secrets[match.group(1).lower().replace("_", "-")] = value
+    return secrets
 
 
 def sign(secret, ts, nonce, method, path, body):
@@ -50,19 +94,35 @@ def sign(secret, ts, nonce, method, path, body):
 
 class Seam:
     def __init__(self, store, secret, intent_ok=lambda: True,
-                 guild_id="", toys=None):
+                 guild_id="", toys=None, toy_secrets=None,
+                 bacalima=None):
         self.store = store
-        self.secret = secret
+        # operator secret; "" = operator principal off, fail closed
+        self.secret = secret or ""
         self.intent_ok = intent_ok
         self.guild_id = str(guild_id or "")
         # clown.router.ToyService (discovery/health, lane C);
         # injected because registry imports this module for sign()
         self.toys = toys
+        # {toy_id: secret}; None = read MU_TOY_*_SECRET from env.
+        # tests pass an explicit dict ({} = no toy principals).
+        self.toy_secrets = toy_secrets_from_environ() \
+            if toy_secrets is None else dict(toy_secrets)
+        # clown.toys.bacalima.BacalimaRelay (queue + post relay),
+        # injected by discord_surface with bot.py's poster callback;
+        # None = bacalima endpoints 503, fail closed
+        self.bacalima = bacalima
         self._nonces = {}
         self._lock = threading.Lock()
         self.started = time.time()
 
-    def verify(self, headers, method, path, body, now=None):
+    def verify(self, headers, method, path, body, now=None,
+               secret=None):
+        """hmac check against one principal's secret (operator by
+        default). an unset secret verifies nothing, ever."""
+        secret = self.secret if secret is None else secret
+        if not secret:
+            return False
         ts = headers.get("x-casu-timestamp", "")
         nonce = headers.get("x-casu-nonce", "")
         sig = headers.get("x-casu-signature", "")
@@ -75,7 +135,7 @@ class Seam:
         now = int(time.time()) if now is None else now
         if ts_int < now - 300 or ts_int > now + 300:
             return False
-        want = sign(self.secret, ts, nonce, method, path, body)
+        want = sign(secret, ts, nonce, method, path, body)
         if not hmac.compare_digest(want, sig):
             return False
         with self._lock:
@@ -86,11 +146,60 @@ class Seam:
             self._nonces[nonce] = now + 600
         return True
 
+    def authorize(self, headers, method, path, payload, body):
+        """which principal signed this request, or None (-> 401).
+
+        the auth split (§6) lives here and nowhere else: operator
+        endpoints take only the operator secret; register takes
+        only the secret of the toy named in the payload; a toy's
+        post/jobs endpoints take only that toy's secret; enqueue
+        takes no secret at all (router-internal, in-process).
+        cross-presentation is a 401 in both directions because the
+        other principal's secret is never even tried."""
+        if method == "POST" and path == "/clown/toys/register":
+            toy_id = str((payload or {}).get("toy") or "")
+            secret = self.toy_secrets.get(toy_id, "")
+            if self.verify(headers, method, path, body,
+                           secret=secret):
+                return f"toy:{toy_id}"
+            return None
+        match = _TOY_PATH.match(path)
+        if match:
+            toy_id, action = match.groups()
+            if action == "jobs":
+                return None  # enqueue is internal-only, not http
+            secret = self.toy_secrets.get(toy_id, "")
+            if self.verify(headers, method, path, body,
+                           secret=secret):
+                return f"toy:{toy_id}"
+            return None
+        if self.verify(headers, method, path, body):
+            return "operator"
+        return None
+
     # -- routing (pure-ish: method, path, query, payload -> status, dict)
-    def handle(self, method, raw_path, payload):
+    # principal is what authorize() established ("operator",
+    # "toy:<id>"); "internal" is in-process only (bot.py enqueue)
+    # and can never arrive over http. the default keeps direct
+    # in-process callers (tests, operator tooling) working.
+    def handle(self, method, raw_path, payload, principal="operator"):
         parsed = urlparse(raw_path)
         path, query = parsed.path, parse_qs(parsed.query)
         store = self.store
+        payload = payload or {}
+        # toy endpoints first: each demands its own principal
+        if method == "POST" and path == "/clown/toys/register":
+            if principal != f"toy:{payload.get('toy')}":
+                return 401, {"error": "bad signature"}
+            if self.toys is None:
+                return 503, {"error": "toy registry unavailable"}
+            return self.toys.register(payload)
+        match = _TOY_PATH.match(path)
+        if match:
+            return self._handle_toy(match.group(1), match.group(2),
+                                    method, payload, principal)
+        if principal != "operator":
+            return 401, {"error": "bad signature"}
         if method == "GET" and path == "/clown/healthz":
             return 200, {
                 "ok": True, "service": "mu-clown-seam",
@@ -110,10 +219,6 @@ class Seam:
             if self.toys is None:
                 return 503, {"error": "toy registry unavailable"}
             return 200, self.toys.summary()
-        if method == "POST" and path == "/clown/toys/register":
-            if self.toys is None:
-                return 503, {"error": "toy registry unavailable"}
-            return self.toys.register(payload)
         if method == "POST" and path == "/clown/toys/reload":
             if self.toys is None:
                 return 503, {"error": "toy registry unavailable"}
@@ -262,6 +367,40 @@ class Seam:
             return 200, store.karma_score(user_id)
         return 404, {"error": "unknown seam endpoint"}
 
+    def _handle_toy(self, toy_id, action, method, payload, principal):
+        """one toy's post/jobs endpoints (§5). only bacalima has a
+        listener today; the shape is the generic one, so a second
+        async toy is a relay object + a branch here, not a redesign.
+        enqueue demands the in-process internal principal."""
+        if action == "jobs":
+            if principal != "internal":
+                return 401, {"error": "bad signature"}
+            if method != "POST":
+                return 404, {"error": "unknown seam endpoint"}
+        elif principal != f"toy:{toy_id}":
+            return 401, {"error": "bad signature"}
+        if toy_id != "bacalima":
+            return 404, {"error": f"toy {toy_id!r} has no listener "
+                         "endpoints"}
+        if self.bacalima is None:
+            return 503, {"error": "bacalima relay unavailable"}
+        if action == "jobs":
+            return self.bacalima.enqueue(payload)
+        if action == "jobs/next" and method == "GET":
+            return self.bacalima.claim()
+        if action == "jobs/ack" and method == "POST":
+            return self.bacalima.ack(payload)
+        if action == "post" and method == "POST":
+            return self.bacalima.post(payload)
+        return 404, {"error": "unknown seam endpoint"}
+
+    def enqueue_bacalima(self, payload):
+        """router-internal enqueue, in-process only (bot.py). goes
+        through handle() so the channel lock + queue shape are the
+        same ones the http endpoints serve."""
+        return self.handle("POST", "/clown/toys/bacalima/jobs",
+                           payload, principal="internal")
+
     def serve(self, port=SEAM_PORT):
         seam = self
 
@@ -270,20 +409,36 @@ class Seam:
                 pass
 
             def _run(self, method):
-                length = int(self.headers.get("content-length") or 0)
-                body = self.rfile.read(min(length, 1 << 20)) \
-                    if length else b""
+                try:
+                    length = int(self.headers.get("content-length")
+                                 or 0)
+                except ValueError:
+                    length = 0
+                if length > MAX_BODY_BYTES:
+                    return self._json(413, {"error": "body too large"})
+                body = self.rfile.read(length) if length else b""
                 path = urlparse(self.path).path
-                if not seam.verify(self.headers, method, path, body):
-                    return self._json(401, {"error": "bad signature"})
-                payload = {}
+                # parse before auth only to learn which toy a
+                # register call claims to be; the signature still
+                # covers the raw body and decides everything
+                payload, bad_json = {}, False
                 if body:
                     try:
                         payload = json.loads(body)
                     except ValueError:
-                        return self._json(400, {"error": "bad json"})
+                        bad_json = True
+                    if not isinstance(payload, dict):
+                        payload, bad_json = {}, True
+                principal = seam.authorize(
+                    self.headers, method, path, payload, body)
+                if principal is None:
+                    return self._json(401, {"error": "bad signature"})
+                if bad_json:
+                    return self._json(400, {"error": "bad json"})
                 try:
-                    status, out = seam.handle(method, self.path, payload)
+                    status, out = seam.handle(
+                        method, self.path, payload,
+                        principal=principal)
                 except Exception as exc:  # never leak a stack to caller
                     status, out = 500, {"error": f"seam error: {exc}"}
                 self._json(status, out)
@@ -303,22 +458,32 @@ class Seam:
                 self._run("POST")
 
         server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server.seam = seam  # in-process callers (enqueue, tests)
         thread = threading.Thread(target=server.serve_forever,
                                   daemon=True, name="clown-seam")
         thread.start()
         return server
 
 
-def maybe_start(store, intent_ok, guild_id, log=None, toys=None):
-    """start seam iff secret configured; fail closed otherwise."""
-    secret = os.environ.get("MU_CLOWN_SEAM_SECRET", "")
-    if not secret:
+def maybe_start(store, intent_ok, guild_id, log=None, toys=None,
+                bacalima=None, environ=None):
+    """start seam iff any principal is configured (operator or a
+    toy secret); each endpoint then fails closed on its own unset
+    secret. no principal at all = seam off."""
+    env = os.environ if environ is None else environ
+    secret = env.get("MU_CLOWN_SEAM_SECRET", "")
+    toy_secrets = toy_secrets_from_environ(env)
+    if not secret and not toy_secrets:
         if log:
-            log.info("clown seam off (MU_CLOWN_SEAM_SECRET unset)")
+            log.info("clown seam off (no MU_CLOWN_SEAM_SECRET or "
+                     "MU_TOY_*_SECRET configured)")
         return None
     seam = Seam(store, secret, intent_ok=intent_ok, guild_id=guild_id,
-                toys=toys)
+                toys=toys, toy_secrets=toy_secrets, bacalima=bacalima)
     server = seam.serve()
     if log:
-        log.info("clown seam on 127.0.0.1:%d (hmac, loopback)", SEAM_PORT)
+        log.info("clown seam on 127.0.0.1:%d (hmac, loopback, "
+                 "operator=%s toys=%s)", SEAM_PORT,
+                 "on" if secret else "off",
+                 ",".join(sorted(toy_secrets)) or "none")
     return server

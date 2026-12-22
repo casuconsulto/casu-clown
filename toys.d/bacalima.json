@@ -1,8 +1,8 @@
 {
-  "adapter": "bot.py (bacalima enqueue hook in on_message, pre-bot-guard; descriptor only lane C)",
+  "adapter": "clown/toys/bacalima.py (queue + channel-locked relay); bot.py on_message enqueue hook, pre-bot-guard",
   "auth": {
-    "scheme": "bearer",
-    "secret_env": "BACALIMA_SERVICE_TOKEN"
+    "scheme": "hmac",
+    "secret_env": "MU_TOY_BACALIMA_SECRET"
   },
   "commands": [],
   "kind": "async",
@@ -16,7 +16,7 @@
       "kind": "channel-attachments"
     }
   ],
-  "note": "async channel toy (PLATFORM-SPEC.md 8.4): listener only, no verbs are invented. today mu enqueues from bot.py to the gigglebitch-api relay; queue + relay move to the clown in phase 4. bot-author nuance flagged in spec 10: today the enqueue hook runs before the bot-author check and only excludes mu itself; the uniform router loop guard would stop bot-posted audio being transcribed.",
+  "note": "async channel toy (PLATFORM-SPEC.md 8.4): listener only, no verbs are invented. queue + relay live in the clown (seam toy endpoints: jobs/next, jobs/ack, post; enqueue is router-internal). cutover/rollback is BACALIMA_QUEUE=clown|relay (default relay = gigglebitch-api queue + bearer BACALIMA_SERVICE_TOKEN, until the vm poller repoints). oz 2026-12-21: bot-posted audio in #bacalima transcribes — enqueue hook runs before the bot-author loop guard for this channel only and excludes mu itself only. listener traffic never trains the clown, enters the recent cache, or is recorded.",
   "timeout_s": 15,
   "toy": "bacalima",
   "version": "1.0.0"

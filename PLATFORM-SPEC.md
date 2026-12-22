@@ -580,14 +580,12 @@ clown is mu's identity holder, so mu-voice relay belongs to the
 clown, and gigglebitch stops hosting another toy's plumbing.
 manifest declares the channel listener, no verbs (posting audio
 in the channel is the interface; no `:bacalima` verb is invented).
-auth: `BACALIMA_SERVICE_TOKEN` keeps working through migration;
-target state is the per-toy hmac secret. nuance preserved: today
-the enqueue hook runs before the bot-author check and only
-excludes mu itself; under the router, bot authors are ignored for
-listeners too — any bot posting audio in #bacalima stops being
-transcribed. that is a behavior change only if a bot currently
-uses the channel; flagged in §10 for oz to confirm, default is
-the uniform loop guard.
+auth: per-toy hmac secret (`MU_TOY_BACALIMA_SECRET` clown-side,
+`CLOWN_TOY_SECRET` poller-side); bearer relay retired slice 5.
+bot-author nuance decided by oz 2026-12-21: bot-posted audio in
+#bacalima transcribes too — enqueue stays pre-loop-guard for that
+channel, excluding mu itself only; the uniform bot guard applies
+everywhere else (mu ignores bot-author verbs).
 long-term shape already named in bacalima's readme (mu-native
 handler calling a bacalima api directly, once the engine fits on
 the box) becomes, in platform terms, bacalima re-registering as a

@@ -62,3 +62,42 @@ on missing _get_cheat_sheet — identical to 2026-12-20 baseline.
 slash inventory verified against real bot tree after move:
 top-level {dl,dsl,glitch,library,mu,palette,preset,ransom},
 /mu 25 children, surface hash unchanged.
+
+## 2026-12-21 — bacalima toy endpoints + seam auth split (§8.4)
+
+local only, no deploy: queue + relay rehomed to
+clown/toys/bacalima.py behind seam toy endpoints, enqueue
+router-internal, BACALIMA_QUEUE=clown|relay (default relay, so
+live behavior is unchanged until the flip + vm poller repoint).
+
+full suite: 139 passed (18 new in test_bacalima.py; the passive
+regice failure from the two entries above did not reproduce this
+run). test_dsl.py script-style: 34 pass, 4 FAIL, then crash on
+missing _get_cheat_sheet — identical to the 2026-12-20 baseline.
+slash inventory verified against the real bot tree after the
+change: top-level {dl,dsl,glitch,library,mu,palette,preset,
+ransom}, /mu 25 children, surface hash unchanged 9908bfac21be,
+queue mode relay by default.
+
+test_bacalima.py coverage: flag default relay + typo falls back
+to relay; queue duplicate/full/validation, claim ttl + duplicate
+claim no-op + ack drops, file persistence across restart;
+channel lock 403 on enqueue and post, rate cap exactly 30/hour
+with sliding window, post text/voice shapes + relay caps,
+poster-missing 503 / poster-failure 502; seam auth split over a
+real loopback server (toy secret on operator endpoints 401,
+operator + other-toy secrets on bacalima endpoints 401, enqueue
+401 over http for every secret, register only the named toy's
+secret, unset toy/operator secrets fail closed independently,
+maybe_start toy-only); enqueue hook with fakes (bot author
+accepted with receipt, mu itself excluded, non-audio consumed,
+duplicate silent, failure receipt verbatim, unconfigured
+silent); #bacalima excluded from clown surface
+message/delete/edit before the engine; manifest hmac auth +
+no verbs. test_router.py register calls now sign with the dl
+toy secret, with cross-401 pins both ways.
+
+not verified (needs deploy/cutover): live discord post through
+the injected poster (text + voice), vm poller claiming from the
+clown seam (reachability route + secret provisioning), queue
+drain/dual-claim window at flip time.

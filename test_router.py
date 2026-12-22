@@ -265,7 +265,8 @@ def test_registry_build_refusal_degrades_to_table():
 def seam_server(toys):
     store = Store(os.path.join(tempfile.mkdtemp(), "c.sqlite3"))
     seam = seam_mod.Seam(store, "sekret", guild_id=str(GUILD),
-                         toys=toys)
+                         toys=toys,
+                         toy_secrets={"dl": "dl-secret"})
     server = seam.serve(port=0)
     return seam, server, server.server_address[1]
 
@@ -323,24 +324,40 @@ def test_seam_toys_endpoints_hmac():
         assert code == 200 and out["ok"] and out["guild_gate"]
         assert out["toys"]["registered"] == 6
         assert out["toys"]["verbs"] == len(reg.by_name)
-        # register: hash match = up; drift = degraded, surface same;
-        # verbs in payload ignored (cannot mint); unknown toy 404
+        # register: toy secret only (auth split §6) — the
+        # operator secret is a 401 here, dl's secret is a 401 on
+        # the operator discovery endpoint above
         code, out = signed(port, "POST", "/clown/toys/register", {
             "toy": "dl", "version": "1.0.0",
             "manifest_hash": reg.toys["dl"].manifest_hash})
+        assert code == 401, out
+        code, out = signed(port, "GET", "/clown/toys",
+                           secret="dl-secret")
+        assert code == 401, out
+        # hash match = up; drift = degraded, surface same;
+        # verbs in payload ignored (cannot mint); unknown toy 404
+        code, out = signed(port, "POST", "/clown/toys/register", {
+            "toy": "dl", "version": "1.0.0",
+            "manifest_hash": reg.toys["dl"].manifest_hash},
+            secret="dl-secret")
         assert code == 200 and out["state"] == "up" \
             and not out["drift"]
         code, out = signed(port, "POST", "/clown/toys/register", {
             "toy": "dl", "version": "9.9.9",
-            "manifest_hash": "0" * 64, "verbs": ["evil"]})
+            "manifest_hash": "0" * 64, "verbs": ["evil"]},
+            secret="dl-secret")
         assert code == 200 and out["state"] == "degraded" \
             and out["drift"] and out["ignored"] == ["verbs"]
         assert out["verbs"] == ["dl"] and "evil" not in reg.by_name
+        # unknown toy has no secret configured: fail closed 401
+        # (register still cannot mint; the manifest is the surface)
         code, out = signed(port, "POST", "/clown/toys/register",
-                           {"toy": "nope", "verbs": ["evil"]})
-        assert code == 404 and "cannot mint" in out["error"]
-        code, out = signed(port, "POST", "/clown/toys/register", {})
-        assert code == 400 and "error" in out
+                           {"toy": "nope", "verbs": ["evil"]},
+                           secret="dl-secret")
+        assert code == 401, out
+        code, out = signed(port, "POST", "/clown/toys/register", {},
+                           secret="dl-secret")
+        assert code == 401, out
     finally:
         server.shutdown()
 

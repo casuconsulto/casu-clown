@@ -23,6 +23,7 @@ from . import command_table
 from . import dispatch
 from . import router as router_mod
 from . import seam as seam_mod
+from .toys import bacalima as bacalima_mod
 from .art import ArtDB
 from .store import Store
 from .toilet import Toilet
@@ -45,6 +46,8 @@ SELFTEST_ONLY = os.environ.get("MU_CLOWN_SELFTEST_ONLY", "")
 _engine = None
 _registry = None
 _toy_service = None
+_bacalima_relay = None
+_toy_poster = None
 _intent_ok = True
 _recent_speakers = {}  # channel_id -> [names]
 _ai_context = {}  # channel_id -> deque[{author,text,is_mu,at}] memory only (§10.5)
@@ -82,6 +85,52 @@ def toy_service():
     return _toy_service
 
 
+def set_toy_poster(poster):
+    """bot.py injects the discord-client poster here (the seam
+    has no client; bot.py owns it). poster(channel_id=, content=,
+    reply_to_message_id=, audio=, duration_secs=) -> dict, sync,
+    called from the seam thread. looked up live at post time, so
+    registration order vs engine() does not matter."""
+    global _toy_poster
+    _toy_poster = poster
+
+
+def _poster(**kwargs):
+    if _toy_poster is None:
+        raise RuntimeError("no toy poster wired")
+    return _toy_poster(**kwargs)
+
+
+def bacalima_relay():
+    """the one bacalima queue+relay instance (§8.4): bot.py
+    enqueues into it in-process, the seam serves claim/ack/post
+    from it. exists independently of engine()/seam startup so an
+    early #bacalima message cannot enqueue into a different
+    queue than the seam later claims from. queue file:
+    BACALIMA_QUEUE_PATH env, else beside the clown store.
+    (BACALIMA_QUEUE itself is the clown|relay mode flag.)"""
+    global _bacalima_relay
+    if _bacalima_relay is None:
+        queue_path = os.environ.get("BACALIMA_QUEUE_PATH") \
+            or os.path.join(os.path.dirname(STORE_PATH),
+                            "bacalima-queue.json")
+        _bacalima_relay = bacalima_mod.BacalimaRelay(
+            bacalima_mod.ListenerQueue(queue_path),
+            channel_id=lambda: bacalima_mod.configured_channel_id(),
+            poster=_poster)
+    return _bacalima_relay
+
+
+def bacalima_enqueue_internal(payload):
+    """router-internal enqueue for bot.py (BACALIMA_QUEUE=clown).
+    fail closed when the toy secret is unset: with no secret the
+    poller can never claim, so queueing would be a black hole —
+    the receipt says couldn't-queue instead (§7)."""
+    if not os.environ.get("MU_TOY_BACALIMA_SECRET"):
+        return 503, {"error": "bacalima toy secret not configured"}
+    return bacalima_relay().enqueue(payload)
+
+
 def slash_inventory_problems(tree):
     """fail-closed slash sync gate (lane C): bot.py calls this
     before tree.sync; non-empty = abort sync, keep serving."""
@@ -106,7 +155,8 @@ def engine():
                       GUILD_ID, STORE_PATH, ART_DB_PATH, FONTS_DIR)
         try:
             seam_mod.maybe_start(store, lambda: _intent_ok, GUILD_ID,
-                                 log=_log, toys=toy_service())
+                                 log=_log, toys=toy_service(),
+                                 bacalima=bacalima_relay())
         except Exception:
             if _log:
                 _log.exception("clown seam failed to start")
@@ -323,7 +373,14 @@ async def handle_message(message):
     cache, training) in listening channels only — never back
     room, mod rooms, threads, dms, or feed channels. opt-out
     (§6.6) stops training + url recording + cache; karma receipt
-    and triggers are unaffected."""
+    and triggers are unaffected.
+
+    #bacalima is excluded whole (§4.5): listener traffic does not
+    train the clown, enter the recent cache, or get recorded.
+    bot.py consumes it before here; this guard pins the contract
+    at the surface too, whoever the caller is."""
+    if bacalima_mod.is_listener_channel(message.channel.id):
+        return False
     eng = engine()
     if eng is None or message.author.bot or message.guild is None:
         return False
@@ -404,7 +461,10 @@ async def handle_message(message):
 
 
 async def handle_delete(message):
-    """delete event: drop the message from the recent cache (§3.3)."""
+    """delete event: drop the message from the recent cache (§3.3).
+    #bacalima was never cached (§4.5); nothing to forget."""
+    if bacalima_mod.is_listener_channel(message.channel.id):
+        return
     eng = engine()
     if eng is None or message.guild is None:
         return
@@ -415,7 +475,10 @@ async def handle_delete(message):
 
 async def handle_edit(before, after):
     """edit event: cached text follows the edit, so s/// never
-    rewrites a version nobody can see anymore."""
+    rewrites a version nobody can see anymore. #bacalima was
+    never cached (§4.5)."""
+    if bacalima_mod.is_listener_channel(after.channel.id):
+        return
     eng = engine()
     if eng is None or after.guild is None or after.author.bot:
         return

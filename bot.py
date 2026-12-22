@@ -84,6 +84,8 @@ run:  DISCORD_TOKEN=... GIGGLE_API_URL=http://127.0.0.1:8000 python bot.py
 """
 
 import asyncio
+import base64
+import json
 import logging
 import os
 import sys
@@ -97,17 +99,31 @@ try:
 except Exception:  # clown must never take /glitch down with it
     _clown_surface = None
 
+try:
+    from clown.toys import bacalima as _bacalima
+except Exception:  # stdlib-only module; belt and braces (§7)
+    _bacalima = None
+
 API_URL = os.environ.get("GIGGLE_API_URL", "http://127.0.0.1:8000").rstrip("/")
 API_TOKEN = os.environ.get("GIGGLE_API_TOKEN")  # may be empty; never log it
 GUILD_ID = os.environ.get("DISCORD_GUILD_ID")
 
 # bacalima: mu hears voice messages in #bacalima (message-content
 # intent + gateway; the admin bot has neither) and enqueues them for
-# the vm engine via gigglebitch-api. replies come back as mu through
-# the same api's channel-locked relay. mu's token never leaves the box.
+# the vm engine. replies come back as mu through a channel-locked
+# relay. mu's token never leaves the box.
+# queue home is an env flip (PLATFORM-SPEC.md §8.4):
+#   BACALIMA_QUEUE=relay (default) — today's gigglebitch-api queue
+#     + relay, bearer BACALIMA_SERVICE_TOKEN.
+#   BACALIMA_QUEUE=clown — the clown's own queue + seam toy
+#     endpoints (clown/toys/bacalima.py), per-toy hmac secret
+#     MU_TOY_BACALIMA_SECRET; enqueue is in-process, claim/ack/post
+#     ride the seam. rollback is the same flip back.
 BACALIMA_CHANNEL_ID = os.environ.get(
-    "BACALIMA_CHANNEL_ID", "1582911912558067887")
+    "BACALIMA_CHANNEL_ID",
+    _bacalima.DEFAULT_CHANNEL_ID if _bacalima else "1582911912558067887")
 BACALIMA_SERVICE_TOKEN = os.environ.get("BACALIMA_SERVICE_TOKEN", "")
+BACALIMA_QUEUE_MODE = _bacalima.queue_mode() if _bacalima else "relay"
 
 
 # ---------- correlatable logging ----------
@@ -134,6 +150,13 @@ def _setup_logging() -> logging.Logger:
 
 
 log = _setup_logging()
+_raw_queue_mode = os.environ.get("BACALIMA_QUEUE", "")
+if _raw_queue_mode and _raw_queue_mode.strip().lower() not in (
+        "clown", "relay"):
+    log.warning("BACALIMA_QUEUE=%r not clown|relay; using relay",
+                _raw_queue_mode)
+log.info("bacalima queue mode=%s channel=%s",
+         BACALIMA_QUEUE_MODE, BACALIMA_CHANNEL_ID)
 
 
 class GiggleBot(discord.Client):
@@ -220,8 +243,82 @@ if _clown_surface is not None:
                       "continue without it")
 
 
+# ---------- bacalima post relay: seam -> mu (PLATFORM-SPEC §5) ----------
+# the seam has no discord client; bot.py owns it, so the poster is
+# injected into discord_surface and looked up live at post time.
+# the seam already enforced toy auth + channel lock + rate cap
+# before this is called; this only posts, as mu, where told.
+async def _post_as_mu(channel_id, content, reply_to_message_id,
+                      audio, duration_secs):
+    channel = bot.get_channel(int(channel_id))
+    if channel is None:
+        channel = await bot.fetch_channel(int(channel_id))
+    if audio is None:
+        reference = None
+        if reply_to_message_id:
+            reference = discord.MessageReference(
+                message_id=int(reply_to_message_id),
+                channel_id=int(channel_id), fail_if_not_exists=False)
+        sent = await channel.send(
+            content=content, reference=reference,
+            mention_author=False,
+            allowed_mentions=discord.AllowedMentions.none())
+        return {"message_id": str(sent.id),
+                "channel_id": str(channel_id)}
+    # voice variant: discord.py has no surface for duration/
+    # waveform, so this is the relay's rest call verbatim (flag
+    # 8192, fixed waveform), token from env, never logged.
+    token = os.environ.get("DISCORD_TOKEN", "")
+    if not token:
+        raise RuntimeError("DISCORD_TOKEN unset")
+    waveform = base64.b64encode(
+        bytes([40, 90, 160, 220, 180, 120, 60, 30] * 8)).decode()
+    payload = {"flags": 8192, "attachments": [{
+        "id": 0, "filename": "voice-message.ogg",
+        "duration_secs": duration_secs, "waveform": waveform}]}
+    async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+        r = await client.post(
+            f"https://discord.com/api/v10/channels/{channel_id}"
+            "/messages",
+            data={"payload_json": json.dumps(payload)},
+            files={"files[0]": ("voice-message.ogg", audio,
+                                 "audio/ogg")},
+            headers={"Authorization": f"Bot {token}",
+                     "User-Agent":
+                     "mu-bacalima-relay (casuconsulto.click)"})
+    r.raise_for_status()
+    return {"message_id": str(r.json()["id"]),
+            "channel_id": str(channel_id)}
+
+
+def _toy_poster(channel_id=None, content=None,
+                reply_to_message_id=None, audio=None,
+                duration_secs=None):
+    """sync poster for the seam thread: schedule on the bot loop
+    and wait. loop down / timeout = raise, seam answers 502 and
+    the toy retries with backoff (§7); posts are never queued."""
+    loop = getattr(bot, "loop", None)
+    if loop is None or not loop.is_running():
+        raise RuntimeError("bot loop not running")
+    future = asyncio.run_coroutine_threadsafe(
+        _post_as_mu(channel_id, content, reply_to_message_id,
+                    audio, duration_secs), loop)
+    try:
+        return future.result(timeout=30)
+    except Exception:
+        future.cancel()
+        raise
+
+
+if _clown_surface is not None:
+    _clown_surface.set_toy_poster(_toy_poster)
+
+
 @bot.event
 async def on_message_delete(message: discord.Message):
+    # #bacalima listener traffic was never cached/recorded (§4.5)
+    if str(message.channel.id) == BACALIMA_CHANNEL_ID:
+        return
     # clown recent-cache forget (§3.3); nothing else keeps raw text
     if _clown_surface is not None:
         try:
@@ -234,6 +331,8 @@ async def on_message_delete(message: discord.Message):
 @bot.event
 async def on_message_edit(before: discord.Message,
                           after: discord.Message):
+    if str(after.channel.id) == BACALIMA_CHANNEL_ID:
+        return
     if _clown_surface is not None:
         try:
             await _clown_surface.handle_edit(before, after)
@@ -247,57 +346,73 @@ async def on_message_edit(before: discord.Message,
 # NOTE: helpers go ABOVE the @bot.event decorator, never between the
 # decorator and on_message (that silently unregisters on_message;
 # same trap as the dec 14 ransom crash loop).
-async def _bacalima_enqueue(message: discord.Message):
-    """voice/audio in #bacalima -> job queue for the vm engine."""
-    att = None
-    for a in message.attachments:
-        if (a.content_type or "").startswith("audio/") or \
-                a.filename.endswith((".ogg", ".mp3", ".wav", ".m4a")):
-            att = a
-            break
-    if att is None or not BACALIMA_SERVICE_TOKEN:
-        return
+async def _bacalima_enqueue_relay(job):
+    """BACALIMA_QUEUE=relay (default): today's gigglebitch-api
+    queue. None = token unset, stay silent, exactly as before."""
+    if not BACALIMA_SERVICE_TOKEN:
+        return None
+    # relay job shape: no channel_id (the relay locks by env)
+    relay_job = {k: job[k] for k in
+                 ("message_id", "author_name", "content",
+                  "attachment_url", "filename")}
     try:
-        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+        async with httpx.AsyncClient(
+                timeout=15, trust_env=False) as client:
             r = await client.post(
-                f"{API_URL}/bacalima/jobs",
-                json={"message_id": str(message.id),
-                      "author_name": message.author.name,
-                      "content": message.content or "",
-                      "attachment_url": att.url,
-                      "filename": att.filename},
+                f"{API_URL}/bacalima/jobs", json=relay_job,
                 headers={"Authorization":
                          f"Bearer {BACALIMA_SERVICE_TOKEN}"})
-        log.info("bacalima enqueue msg=%s user=%s -> %s",
-                 message.id, message.author.name, r.status_code)
-        # receipt: tiling takes ~2min, silence reads as broken.
-        # only on a fresh queueing, not a duplicate.
-        queued = False
-        try:
-            queued = r.status_code == 200 and r.json().get("queued")
-        except Exception:
-            pass
-        if queued:
-            await message.reply("heard. chewing on the sounds…",
-                                mention_author=False)
-        elif r.status_code != 200:
-            await message.reply(
-                "couldn't queue that one — try again?",
-                mention_author=False)
     except Exception:
-        log.exception("bacalima enqueue failed msg=%s", message.id)
-        try:
-            await message.reply("couldn't queue that one — try again?",
-                                mention_author=False)
-        except Exception:
-            pass
+        log.exception("bacalima enqueue failed msg=%s (relay)",
+                      job["message_id"])
+        raise
+    log.info("bacalima enqueue msg=%s user=%s -> %s (relay)",
+             job["message_id"], job["author_name"], r.status_code)
+    try:
+        return r.status_code, r.json()
+    except Exception:
+        return r.status_code, {}
+
+
+def _bacalima_enqueue_clown(job):
+    """BACALIMA_QUEUE=clown: the clown's own queue, in-process
+    (enqueue is router-internal, never an http capability)."""
+    if _clown_surface is None:
+        return 503, {"error": "clown surface unavailable"}
+    try:
+        status, out = _clown_surface.bacalima_enqueue_internal(job)
+    except Exception:
+        log.exception("bacalima enqueue failed msg=%s (clown)",
+                      job["message_id"])
+        raise
+    log.info("bacalima enqueue msg=%s user=%s -> %s (clown)",
+             job["message_id"], job["author_name"], status)
+    return status, out
 
 
 @bot.event
 async def on_message(message: discord.Message):
-    if str(message.channel.id) == BACALIMA_CHANNEL_ID and \
-            (bot.user is None or message.author.id != bot.user.id):
-        await _bacalima_enqueue(message)
+    # #bacalima listener, BEFORE the bot-author loop guard and
+    # only for that channel (oz 2026-12-21: bot-posted audio
+    # there transcribes; mu itself is the one exclusion, so its
+    # receipts/replies never re-enqueue). consumed whole: never
+    # clown learning / recent cache / recording (§4.5).
+    if _bacalima is not None:
+        enqueue = _bacalima_enqueue_clown \
+            if BACALIMA_QUEUE_MODE == "clown" \
+            else _bacalima_enqueue_relay
+        try:
+            if await _bacalima.handle_message(
+                    message, channel_id=BACALIMA_CHANNEL_ID,
+                    bot_user_id=bot.user.id if bot.user else None,
+                    enqueue=enqueue):
+                return
+        except Exception:
+            log.exception("bacalima listener failed msg=%s",
+                          message.id)
+            if str(message.channel.id) == BACALIMA_CHANNEL_ID:
+                return  # still excluded from the clown, always
+    elif str(message.channel.id) == BACALIMA_CHANNEL_ID:
         return
     if message.author.bot:
         return
