@@ -129,7 +129,8 @@ def test_verb_name_pinning_dl_ransom_glitch():
     assert dl.param_extras["format"]["slash_choices"] == \
         ["auto", "video", "image", "text", "audio"]
     assert reg.toys["dl"].kind == "service"
-    assert reg.toys["dl"].manifest["interim_in_process"] is True
+    assert "interim_in_process" not in reg.toys["dl"].manifest
+    assert reg.toys["dl"].base_url == "http://127.0.0.1:8028"
 
     ransom = reg.resolve("ransom")
     assert not ransom.keyword and ransom.slash_display == "/ransom"

@@ -33,7 +33,6 @@ from . import np as np_mod
 from . import toilet as toilet_mod
 from . import ai_participant
 from . import command_table
-from . import dl as dl_mod
 from . import passive
 from . import registry as registry_mod
 from . import unixfun
@@ -582,6 +581,23 @@ class Engine:
                          ephemeral=True)
         if spec.gate == "mod" and not ctx.is_mod:
             return Reply(f"{ctx.user_name}: mod-only verb.", ephemeral=True)
+        # circuit breaker (§5/§7): known-down toy short-circuits
+        # before cooldown recording — the user did not get the
+        # thing, so no cooldown burn. health state is advisory:
+        # only a polled "down" (3 consecutive failures) trips it.
+        if tcommand is not None and self.registry is not None:
+            toy = self.registry.toys.get(tcommand.toy_id)
+            health = getattr(self.registry, "health_state",
+                             {}) or {}
+            if toy is not None and toy.kind in ("service", "native") \
+                    and not toy.handlers \
+                    and (health.get(toy.id) or {}).get("state") == "down":
+                self.store.log_event(
+                    "toy-down",
+                    f"toy={toy.id} verb={verb} class=down "
+                    "detail=circuit-open")
+                return Reply(registry_mod.clown_voice_down(
+                    toy.id, self._excuse(ctx, verb)), ephemeral=True)
         if not ctx.exempt and not self._throttle_enabled(verb):
             return Reply(self._excuse(ctx, verb) +
                          f" ({verb} is throttled off)", ephemeral=True)
@@ -622,7 +638,7 @@ class Engine:
                 return Reply(f"{ctx.user_name}: {exc}", ephemeral=True)
         else:
             params = command_table.normalize_slash_params(spec, params)
-        # handler lookup registry-first (dice roll, interim dl),
+        # handler lookup registry-first (dice roll),
         # _verb_* fallback for core; a registered service toy with
         # no in-process handler goes over the generic invoke
         # protocol, a native descriptor with no handler degrades
@@ -668,7 +684,10 @@ class Engine:
         tcommand = self.registry.resolve(verb) \
             if self.registry is not None else None
         if tcommand is None:
-            raise KeyError(verb)
+            # no registry (bare engine): service verbs degrade in
+            # clown voice instead of raising (§7)
+            return Reply(registry_mod.clown_voice_down(
+                verb, self._excuse(ctx, verb)), ephemeral=True)
         toy = self.registry.toys[tcommand.toy_id]
         if toy.kind != "service":
             self.store.log_event(
@@ -716,22 +735,6 @@ class Engine:
         return Reply("\n".join(lines), ephemeral=True)
 
     # -- np alias (§5: silence = None reply, nothing posted) ----------
-    def _verb_dl(self, ctx, params):
-        url = (params.get("url") or "").strip()
-        fmt = params.get("format") or "auto"
-        try:
-            caption, files = dl_mod.download(url, fmt)
-        except dl_mod.DlError as exc:
-            self.store.log_event(
-                "dl", f"u={ctx.user_id} c={ctx.channel_id} "
-                      f"fail={exc} url={url[:200]}")
-            return Reply(f"{ctx.user_name}: dl failed — {exc}",
-                         ephemeral=True)
-        self.store.log_event(
-            "dl", f"u={ctx.user_id} c={ctx.channel_id} "
-                  f"files={len(files)} url={url[:200]}")
-        return Reply(caption, files=files)
-
     def _verb_np(self, ctx, params):
         line = np_mod.np_line(link=False)
         return Reply(line) if line else None
@@ -1357,7 +1360,27 @@ class Engine:
             f"{'✓ (' + str(art_count) + ' pieces)' if art_count else '✗ (archive missing)'}"
             f" · triggers ✓ · karma ✓ ({self.store.karma_count()} "
             f"votes) · regices ✓ · urls ✓ ({self.store.url_count()} "
-            "recorded) · " + self.participant.status_line())
+            "recorded) · " + self.participant.status_line()
+            + self._toy_plug_segment())
+
+    def _toy_plug_segment(self):
+        """plug health segments (§5 phase 2): one per registered
+        toy, ✓ up / ✗ down / ~ degraded / ? unknown — shape as
+        well as mark, never color alone."""
+        if self.registry is None:
+            return ""
+        health = getattr(self.registry, "health_state", {}) or {}
+        marks = {"up": "✓", "down": "✗", "degraded": "~",
+                 "unknown": "?", "refused": "✗"}
+        parts = []
+        for toy in self.registry.ordered_toys():
+            state = (health.get(toy.id) or {}).get("state")
+            if state is None:
+                state = "up" if toy.kind == "core" or toy.handlers \
+                    else "unknown"
+            parts.append(f"{toy.id} {marks.get(state, '?')}"
+                         + ("" if state == "up" else f"({state})"))
+        return " · toys: " + " · ".join(parts) if parts else ""
 
     def status_text(self, ctx, intent_ok=True):
         markov_stats = self.store.markov_stats()

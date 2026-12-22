@@ -17,7 +17,10 @@ manifests are registration descriptors naming the adapter path,
 not moved code.
 """
 
+import os
+import threading
 import time
+import urllib.request
 
 from . import registry as registry_mod
 from . import toys as toys_pkg
@@ -31,7 +34,7 @@ EXPECTED_TOP_LEVEL = frozenset(
 EXPECTED_MU_CHILDREN = 25
 
 
-def build_registry(toys_dir=None, dl_handler=None, log=None):
+def build_registry(toys_dir=None, log=None):
     """load toys.d/ + attach in-process handlers. never raises:
     a missing/unreadable toys.d or a refused manifest is logged
     loudly and recorded in registry.refused; the router degrades
@@ -51,10 +54,10 @@ def build_registry(toys_dir=None, dl_handler=None, log=None):
     for source, reason in reg.refused:
         if log:
             log.error("toy manifest REFUSED %s: %s", source, reason)
-    problems = toys_pkg.register_all(reg, dl_handler=dl_handler,
-                                     log=log)
+    problems = toys_pkg.register_all(reg, log=log)
     for problem in problems:
         reg.refused.append(("in-process", problem))
+    reg.health_state = {}
     if log:
         log.info("toy registry: %s", summary_line(reg))
     return reg
@@ -113,18 +116,115 @@ class ToyService:
         self.on_swap = on_swap      # (registry) -> None, adopt live
         self.log = log
         self.liveness = {}          # toy id -> announcement dict
+        # health/circuit state (§5): toy id -> {state, failures,
+        # last_seen_s(at), latency_ms, error}. shared dict object
+        # with registry.health_state so dispatch can short-circuit
+        # known-down toys without burning cooldown (§7).
+        self.health = getattr(reg, "health_state", None)
+        if self.health is None:
+            self.health = {}
+            reg.health_state = self.health
+        self._poller = None
 
     # -- summary ------------------------------------------------------
     def _state(self, toy):
+        health = self.health.get(toy.id)
+        if health:
+            return health["state"]
         live = self.liveness.get(toy.id)
         if live:
             return live["state"]
-        # in-process toys (core, dice, interim dl) are up by
-        # construction; native/service descriptors are unknown
-        # until they announce or health polling lands (phase 2)
+        # in-process toys (core, dice) are up by construction;
+        # service/native toys are unknown until first poll/announce
         if toy.kind == "core" or toy.handlers:
             return "up"
         return "unknown"
+
+    # -- health polling + circuit breaker (§5) ---------------------
+    def _probe(self, toy, environ, transport):
+        """one health probe -> latency_ms. raises on failure.
+        service toys: signed /toy/healthz. native toys: their
+        existing /health. async/core: no probe (None)."""
+        if toy.kind == "service":
+            client = registry_mod.ToyClient.from_toy(
+                toy, environ=environ, transport=transport)
+            t0 = time.monotonic()
+            client.healthz()
+            return int((time.monotonic() - t0) * 1000)
+        if toy.kind == "native":
+            base = toy.resolved_base_url(environ)
+            if not base:
+                raise registry_mod.ToyDownError(
+                    "down", f"{toy.id}: no base_url")
+            t0 = time.monotonic()
+            if transport is not None:
+                status, _h, _b = transport(
+                    "GET", base + "/health", {}, b"", 3.0)
+            else:
+                req = urllib.request.Request(base + "/health")
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    status = resp.status
+                    resp.read()
+            if status != 200:
+                raise registry_mod.ToyDownError(
+                    "down", f"{toy.id}: health http {status}")
+            return int((time.monotonic() - t0) * 1000)
+        return None
+
+    def poll_once(self, environ=None, transport=None):
+        """probe every service/native toy once; update breaker
+        state. 3 consecutive failures -> down (invoke
+        short-circuits in dispatch, no cooldown burn); a success
+        resets to up. 1-2 failures -> degraded. advisory for
+        routing, authoritative for :plug/seam reporting (§5)."""
+        env = os.environ if environ is None else environ
+        for toy in self.registry.ordered_toys():
+            if toy.kind not in ("service", "native"):
+                continue
+            prev = self.health.get(toy.id) or {}
+            try:
+                latency = self._probe(toy, env, transport)
+            except Exception as exc:  # probe failure is data
+                failures = prev.get("failures", 0) + 1
+                state = "down" if failures >= 3 else "degraded"
+                self.health[toy.id] = {
+                    "state": state, "failures": failures,
+                    "at": prev.get("at"),
+                    "latency_ms": prev.get("latency_ms"),
+                    "error": str(exc)[:200]}
+                if self.log and state == "down" \
+                        and prev.get("state") != "down":
+                    self.log.error(
+                        "toy %s circuit open (down after %d "
+                        "health failures): %s",
+                        toy.id, failures, exc)
+            else:
+                if prev.get("state") in ("down", "degraded") \
+                        and self.log:
+                    self.log.info("toy %s health recovered -> up",
+                                  toy.id)
+                self.health[toy.id] = {
+                    "state": "up", "failures": 0, "at": time.time(),
+                    "latency_ms": latency, "error": None}
+        return self.health
+
+    def start_poller(self, interval_s=30.0):
+        """daemon health thread; first poll immediately so seam/
+        plug state is real within seconds of startup."""
+        if self._poller is not None:
+            return self._poller
+        def run():
+            while True:
+                try:
+                    self.poll_once()
+                except Exception:
+                    if self.log:
+                        self.log.exception("toy health poll crashed")
+                time.sleep(interval_s)
+        self._poller = threading.Thread(
+            target=run, name="toy-health", daemon=True)
+        self._poller.start()
+        return self._poller
 
     def summary(self):
         reg = self.registry
@@ -132,20 +232,23 @@ class ToyService:
         toys = []
         for toy in reg.ordered_toys():
             live = self.liveness.get(toy.id) or {}
+            health = self.health.get(toy.id) or {}
+            seen_at = health.get("at") or live.get("at")
             toys.append({
                 "toy": toy.id,
                 "version": toy.version,
                 "kind": toy.kind,
                 "state": self._state(toy),
-                "last_seen_s": (int(now - live["at"])
-                                if live.get("at") else None),
-                "latency_ms": live.get("latency_ms"),
+                "last_seen_s": (int(now - seen_at)
+                                if seen_at else None),
+                "latency_ms": health.get(
+                    "latency_ms", live.get("latency_ms")),
                 "manifest_hash": toy.manifest_hash,
                 "verbs": toy.verb_names,
                 "listeners": [dict(l) for l in toy.listeners],
                 "adapter": toy.manifest.get("adapter"),
                 "source": toy.source,
-                "error": live.get("error"),
+                "error": health.get("error") or live.get("error"),
             })
         return {
             "toys": toys,
@@ -241,6 +344,7 @@ class ToyService:
                          "surface_hash":
                              self.registry.surface_hash(),
                          "counts": self.counts()}
+        candidate.health_state = self.health
         self.registry = candidate
         if self.on_swap:
             self.on_swap(candidate)

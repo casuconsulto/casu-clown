@@ -43,3 +43,13 @@ last-known-good, slash inventory assertion (pure + surface helper;
 also verified against the real bot tree: top-level
 {dl,dsl,glitch,library,mu,palette,preset,ransom}, /mu 25 children,
 no problems).
+
+## 2026-12-21 — dl extraction + health/circuit (option c follow-through)
+
+full suite: 120 passed, 1 failed (test_clown_passive regice —
+pre-existing, identical on clean tree before this batch).
+test_dl.py moved to casu-dl (10 passed there + 5 new service
+tests). test_router.py: dl service invoke via fake transport
+(no in-process handler, :8028), health polling degraded->down
+at 3 failures, circuit-open short-circuit with no cooldown
+burn, plug toy segments, recovery reset.

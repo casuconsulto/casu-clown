@@ -8,14 +8,16 @@ registry + toys.d manifests + dice proof toy (lane A), and the
 router integration (lane C: registry built at startup, dispatch
 resolves through it, `:roll` live as the one deliberate addition,
 seam discovery `/clown/toys*`, fail-closed slash inventory gate).
-not landed: dl service extraction (§8.3, phase 3 — dl still runs
-in-process behind its manifest), bacalima queue/relay rehome
+landed 2026-12-21: dl service extraction (§8.3, phase 3 — casu-dl
+own repo/process, loopback 127.0.0.1:8028; 8026 was already
+cads-preview on the box, manifest repointed), health polling +
+circuit breakers + plug health segments (phase 2 remainder).
+not landed: bacalima queue/relay rehome
 (§8.4, phase 4 — enqueue hook still in bot.py, pre-bot-guard,
 unchanged), native adapter code moves for glitch/ransom (§8.1/
 §8.2 — manifests are registration descriptors naming the bot.py
-adapter path; slash code not moved), health polling/circuit
-breakers and plug health segments (phase 2 remainder), repo
-rename to casu-clown (phase 1 remainder). this document is the
+adapter path; slash code not moved). repo rename to casu-clown
+landed 2026-12-20. this document is the
 contract the build implements; where it disagrees with that draft,
 this wins for the platform shape and the draft wins for project
 boundaries.
@@ -675,15 +677,19 @@ changes, guild-scoped first where a guild id is configured.
   (last-known-good kept whole on any refusal), healthz toy
   counts, help/autocomplete/did-you-mean from the merged
   registry, toy-down clown-voice degradation for service toys
-  invoked through the router. *not landed:* health polling,
-  circuit breakers, plug health segments, ransom/glitch cooldown
-  unification (their bot.py enforcement is unchanged).
+  invoked through the router. *landed 2026-12-21:* health
+  polling (30s, signed /toy/healthz for service toys, /health
+  for native), circuit breakers (3 failures -> down, invoke
+  short-circuits without cooldown burn), plug health segments.
+  *not landed:* ransom/glitch cooldown unification (their
+  adapter enforcement is unchanged).
 - **phase 3 — dl extraction.** dl service up on loopback, manifest
   flips `kind` to `service`, in-process copy deleted after a
   soak. rollback = manifest flip back.
-  *not landed:* dl is `kind: service` + `interim_in_process:
-  true` in its manifest and still runs in-process; dropping the
-  interim flag is the flip when the service exists.
+  *landed 2026-12-21:* casu-dl repo/service live on loopback
+  8028, manifest flipped (interim flag dropped), clown/dl.py
+  deleted; rollback = manifest flip + restore in-process copy
+  from git history.
 - **phase 4 — bacalima rehome.** queue + relay move from
   gigglebitch-api to clown seam endpoints; vm poller repointed;
   gigglebitch-api drops `bacalima_relay.py`. coordinated deploy:

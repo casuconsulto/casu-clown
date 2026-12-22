@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 
+from clown import router
 from clown.dispatch import Ctx, Engine
 from clown.store import Store
 
@@ -10,7 +11,13 @@ from clown.store import Store
 def make_engine():
     path = os.path.join(tempfile.mkdtemp(), "clown.db")
     store = Store(path)
-    return Engine(store), store, path
+    # dl is a service toy now: fake transport declared-errors fast
+    def transport(method, url, headers, body, timeout):
+        return 400, {}, b'{"error": "dl failed \u2014 bad url"}'
+    eng = Engine(store, registry=router.build_registry(),
+                 toy_transport=transport,
+                 toy_environ={"MU_TOY_DL_SECRET": "s"})
+    return eng, store, path
 
 
 def ctx(user=111, channel=222, roles=()):

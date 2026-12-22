@@ -1,16 +1,16 @@
 {
-  "adapter": "clown/dispatch.py Engine._verb_dl -> clown/dl.py (interim in-process)",
+  "adapter": "casu-dl service (own repo/process, generic invoke protocol)",
   "auth": {
     "scheme": "hmac",
     "secret_env": "MU_TOY_DL_SECRET"
   },
-  "base_url": "http://127.0.0.1:8026",
+  "base_url": "http://127.0.0.1:8028",
   "commands": [
     {
       "aliases": [],
       "cooldown_channel": 30,
       "cooldown_user": 60,
-      "desc": "download public web multimedia as attachment (facebook/instagram/youtube/…; /dl slash too)",
+      "desc": "download public web multimedia as attachment (facebook/instagram/youtube/\u2026; /dl slash too)",
       "gate": "anyone",
       "guild_scope": "clown-guild",
       "heavy": true,
@@ -44,7 +44,7 @@
           "type": "choice"
         }
       ],
-      "slash_desc": "download public web multimedia as attachment (fb/ig/yt/…)",
+      "slash_desc": "download public web multimedia as attachment (fb/ig/yt/\u2026)",
       "surface": {
         "keyword": true,
         "slash": {
@@ -56,10 +56,9 @@
       }
     }
   ],
-  "interim_in_process": true,
   "kind": "service",
   "listeners": [],
-  "note": "service kind per PLATFORM-SPEC.md 8.3, but in-process until extraction: clown/dl.py still runs inside the clown behind this manifest, and the base_url/secret are the extraction target, not yet live. desc/help/choices are the command_table row (keyword surface); slash_desc/slash_help/slash_choices preserve bot.py's exact /dl slash wording and choice order where they differ.",
+  "note": "service toy per PLATFORM-SPEC.md 8.3, extracted 2026-12-21 into casu-dl (loopback 127.0.0.1:8028; 8026 was already cads-preview on the box). desc/help/choices are the command_table row (keyword surface); slash_desc/slash_help/slash_choices preserve exact /dl slash wording and choice order.",
   "timeout_s": 180,
   "toy": "dl",
   "version": "1.0.0"

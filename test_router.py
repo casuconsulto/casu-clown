@@ -1,5 +1,5 @@
 """casu-clown router integration (PLATFORM-SPEC.md lane C): registry
-built from toys.d + in-process dice/dl handlers, dispatch parity
+built from toys.d + in-process dice handler, dispatch parity
 keyword vs slash params (core + roll), roll guild gate + cooldown
 through run_verb, toy-down degradation via fake transport, seam
 /clown/toys* hmac accept/reject + register drift + reload
@@ -28,8 +28,7 @@ GUILD = 99
 def make_engine(reg=None, **kwargs):
     store = Store(os.path.join(tempfile.mkdtemp(), "c.sqlite3"))
     if reg is None:
-        reg = router.build_registry(
-            dl_handler=lambda c, p: Reply("dl handled"))
+        reg = router.build_registry()
     return Engine(store, guild_id=str(GUILD), registry=reg, **kwargs)
 
 
@@ -115,26 +114,68 @@ def test_help_autocomplete_didyoumean_merged():
     assert reply is None or "unknown verb" in reply.text
 
 
-def test_dl_handler_registry_first():
+def test_dl_service_invoke_no_in_process_handler():
+    # dl extracted 2026-12-21 (§8.3): no handler attached, router
+    # invokes casu-dl over the generic protocol.
+    reg = router.build_registry()
+    assert reg.handler_for("dl") is None
+    assert reg.handler_for("roll") is dice.roll
+    assert not reg.toys["dl"].manifest.get("interim_in_process")
     calls = []
 
-    def fake_dl(c, params):
-        calls.append(params)
-        return Reply("downloaded", files=[("x.mp4", b"data")])
+    def transport(method, url, headers, body, timeout):
+        calls.append((method, url, json.loads(body)))
+        return 200, {}, json.dumps({
+            "text": "downloaded",
+            "files": [{"name": "x.mp4", "data_b64": "ZGF0YQ=="}],
+        }).encode()
 
-    reg = router.build_registry(dl_handler=fake_dl)
-    assert reg.handler_for("dl") is fake_dl
-    assert reg.handler_for("roll") is dice.roll
-    eng = make_engine(reg)
+    eng = make_engine(reg, toy_transport=transport,
+                      toy_environ={"MU_TOY_DL_SECRET": "s"})
     reply = eng.run_verb(ctx(1), "dl",
                          params={"url": "https://example.com/x",
                                  "format": "audio"})
     assert reply.text == "downloaded"
-    assert calls == [{"url": "https://example.com/x",
-                      "format": "audio"}]
+    assert calls[0][0] == "POST"
+    assert calls[0][1].endswith(":8028/toy/invoke")
+    assert calls[0][2]["params"] == {
+        "url": "https://example.com/x", "format": "audio"}
     # dl cooldowns unchanged (60s user from the manifest)
     assert "cooldown" in eng.run_verb(
         ctx(1), "dl", params={"url": "https://example.com/y"}).text
+
+
+def test_health_polling_circuit_breaker_and_plug():
+    reg = router.build_registry()
+    reg.register_toy(PROBE_MANIFEST)
+    svc = router.ToyService(reg)
+    env = {"MU_TOY_PROBE_SECRET": "probe-secret",
+           "MU_TOY_DL_SECRET": "s"}
+
+    def down(method, url, headers, body, timeout):
+        raise OSError("refused")
+
+    for _ in range(2):
+        svc.poll_once(environ=env, transport=down)
+    assert svc.health["probe"]["state"] == "degraded"
+    svc.poll_once(environ=env, transport=down)
+    assert svc.health["probe"]["state"] == "down"
+    assert svc.summary()["counts"]["states"]["down"] >= 1
+    # circuit open: invoke short-circuits, no cooldown burn
+    eng = make_engine(reg, toy_transport=down, toy_environ=env)
+    reply = eng.handle_keyword(ctx(9), ":probe")
+    assert "probe is down" in reply.text
+    reply2 = eng.handle_keyword(ctx(9), ":probe")
+    assert "cooldown" not in reply2.text
+    # plug carries toy health segments
+    plug = eng.run_verb(ctx(10), "plug").text
+    assert "toys:" in plug and "probe ✗(down)" in plug
+    # recovery resets
+    def up(method, url, headers, body, timeout):
+        return 200, {}, b'{"ok": true}'
+    svc.poll_once(environ=env, transport=up)
+    assert svc.health["probe"]["state"] == "up"
+    assert svc.health["probe"]["failures"] == 0
 
 
 # -- toy-down degradation via fake transport --------------------------------
@@ -154,8 +195,7 @@ PROBE_MANIFEST = {
 
 
 def probe_engine(transport):
-    reg = router.build_registry(
-        dl_handler=lambda c, p: Reply("dl handled"))
+    reg = router.build_registry()
     reg.register_toy(PROBE_MANIFEST)
     return make_engine(
         reg, toy_transport=transport,
@@ -250,8 +290,7 @@ def signed(port, method, path, payload=None, secret="sekret",
 
 
 def test_seam_toys_endpoints_hmac():
-    reg = router.build_registry(
-        dl_handler=lambda c, p: Reply("dl handled"))
+    reg = router.build_registry()
     service = router.ToyService(reg)
     _seam, server, port = seam_server(service)
     try:
@@ -307,13 +346,11 @@ def test_seam_toys_endpoints_hmac():
 
 
 def test_seam_toys_reload_last_known_good():
-    reg = router.build_registry(
-        dl_handler=lambda c, p: Reply("dl handled"))
+    reg = router.build_registry()
     adopted = []
 
     def bad_rebuild():
-        candidate = router.build_registry(
-            dl_handler=lambda c, p: Reply("dl handled"))
+        candidate = router.build_registry()
         candidate.refused.append(("toys.d/bad.json", "refused: x"))
         return candidate
 
@@ -327,8 +364,7 @@ def test_seam_toys_reload_last_known_good():
         assert out["refused"] and adopted == []
         assert service.registry is reg  # surface unchanged
         # clean reload swaps and adopts
-        service.rebuild = lambda: router.build_registry(
-            dl_handler=lambda c, p: Reply("dl handled"))
+        service.rebuild = lambda: router.build_registry()
         code, out = signed(port, "POST", "/clown/toys/reload", {})
         assert code == 200 and out["reloaded"] is True
         assert adopted and adopted[0] is service.registry
@@ -344,8 +380,7 @@ def test_seam_toys_reload_last_known_good():
 # -- slash inventory assertion ------------------------------------------------
 
 def test_slash_inventory_assertion():
-    reg = router.build_registry(
-        dl_handler=lambda c, p: Reply("dl handled"))
+    reg = router.build_registry()
     top = {"glitch", "dsl", "library", "preset", "palette", "mu",
            "ransom", "dl"}
     assert router.check_slash_inventory(

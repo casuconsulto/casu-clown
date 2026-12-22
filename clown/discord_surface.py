@@ -56,16 +56,6 @@ def set_intent_ok(value):
     _intent_ok = value
 
 
-def _dl_handler(ctx, params):
-    """interim in-process dl handler attached to the dl toy's
-    registration (lane C); resolves the engine at call time so the
-    registry can be built at startup before the engine exists."""
-    eng = engine()
-    if eng is None:
-        raise RuntimeError("clown engine unavailable for dl")
-    return eng._verb_dl(ctx, params)
-
-
 def _adopt_registry(reg):
     global _registry
     _registry = reg
@@ -79,12 +69,10 @@ def registry():
     inside router.build_registry; this never raises."""
     global _registry, _toy_service
     if _registry is None:
-        _registry = router_mod.build_registry(
-            dl_handler=_dl_handler, log=_log)
+        _registry = router_mod.build_registry(log=_log)
         _toy_service = router_mod.ToyService(
             _registry,
-            rebuild=lambda: router_mod.build_registry(
-                dl_handler=_dl_handler, log=_log),
+            rebuild=lambda: router_mod.build_registry(log=_log),
             on_swap=_adopt_registry, log=_log)
     return _registry
 
@@ -579,9 +567,14 @@ def register(bot, log):
     global _log
     _log = log
     # toy registry at startup (lane C): toys.d/ manifests +
-    # in-process dice/dl handlers; refused manifests log loudly
+    # in-process dice handler; refused manifests log loudly
     # inside build_registry and core falls back to the table.
     registry()
+    try:
+        toy_service().start_poller()
+    except Exception:
+        if _log:
+            _log.exception("toy health poller failed to start")
     group = app_commands.Group(
         name="mu", description="mu's clown half (casuconsulto.click only)")
     subgroups = {}
