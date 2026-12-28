@@ -675,8 +675,8 @@ discord: per channel so one room can't mute another):
 | `queed squad` | `QUEED SQUAD RE%` | 5s |
 | `re%` | `RE% 5 EVR` | 5s |
 | `<@user>++` / `name++`, `--` | karma ±1, brief ack only if score crosses a multiple of 10 (tcpbot was silent; discord ack spam is worse) | 60s per voter→target pair; no self-vote (divergence, anti-farm); target must be a guild member |
-| `s/<search>/<replace>/[gi]` | "what <user> *meant* to say was:" + rewritten recent message | 10s channel; recent-visible cache only (§6.4), regex length cap + timeout, no backreference bombs |
-| `tr/<from>/<to>/[sc]` | same shape, transliterated | 10s channel |
+| `s/<search>/<replace>/[gi]` | "what <user> *meant* to say was:" + rewritten recent message | 2s channel; recent-visible cache only (§6.4), regex length cap + timeout, no backreference bombs |
+| `tr/<from>/<to>/[sc]` | same shape, transliterated | 2s channel |
 | url in message | recorded silently (§7.3), no reply | — |
 | training | silent (§6.2) | — |
 
@@ -1170,7 +1170,7 @@ landed in mu:
   no-match replies and "what <user> *meant* to say was:\n<user>
   <rewritten>" wording as irc; bad regex falls back to literal
   search; unknown flag letters ignored; `tr` transliterates the
-  most recent message. 10s/channel regice cooldown kept.
+  most recent message. 2s/channel regice cooldown (oz 2026-12-28; was 10s).
 - `:say <text>` same-channel echo, member-gated; cross-channel
   `:say #chan` not ported (impersonation surface).
 - `:url.find` / `:url.list [query|/regex/[i]]`: ≤5 inline, else

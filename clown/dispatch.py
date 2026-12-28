@@ -527,7 +527,7 @@ class Engine:
         kind, first, second, flags = regice
         if not ctx.exempt:
             left = self.store.cooldown_left(
-                f"regice:{ctx.channel_id}", 10)
+                f"regice:{ctx.channel_id}", 2)
             if left > 0:
                 return None
         bucket = list(self.recent.get(ctx.channel_id, ()))

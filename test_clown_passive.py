@@ -166,7 +166,7 @@ def test_regice_substitute():
     reply = engine.handle_passive(ctx(user_id=8), "s/glitch/toilet/")
     assert reply.text == ("what oz *meant* to say was:\n<oz> the "
                           "toilet eats the image")
-    # cooldown: second regice in the channel inside 10s is silent
+    # cooldown: second regice in the channel inside 2s is silent
     assert engine.handle_passive(ctx(user_id=8),
                                  "s/image/picture/") is None
     engine.store.cooldown_clear("regice:555")
