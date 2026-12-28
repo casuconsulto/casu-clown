@@ -222,7 +222,10 @@ def _channel_eligibility(channel, guild):
 def _reply_files(reply):
     files = [discord.File(io.BytesIO(data), filename=name)
              for name, data in (getattr(reply, "files", None) or [])]
-    if reply.file_bytes:
+    # legacy single-file field only when files is empty: a reply
+    # carrying both (envelope_to_reply used to) attached the same
+    # file twice (oz 2026-12-27, /dl duplicate).
+    if reply.file_bytes and not files:
         files.append(discord.File(io.BytesIO(reply.file_bytes),
                                   filename=reply.file_name or "mu.txt"))
     return files

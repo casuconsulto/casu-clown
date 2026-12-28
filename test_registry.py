@@ -388,6 +388,9 @@ def test_envelope_ok_and_reply():
     assert env.followups[0].ephemeral
     reply = registry.envelope_to_reply(env)
     assert reply.text == "here" and reply.files == [("a.txt", b"hello")]
+    # regression (oz 2026-12-27): single-file envelope must not
+    # also fill legacy file_bytes, or the surface attaches twice.
+    assert reply.file_bytes is None and reply.file_name is None
     silent = registry.validate_envelope({"silent": True})
     assert registry.envelope_to_reply(silent) is None
 

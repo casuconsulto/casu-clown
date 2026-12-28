@@ -1123,10 +1123,12 @@ def envelope_to_reply(envelope):
     if envelope.silent:
         return None
     files = [(f.name, f.data) for f in envelope.files]
-    return Reply(envelope.text,
-                 file_bytes=files[0][1] if len(files) == 1 else None,
-                 file_name=files[0][0] if len(files) == 1 else None,
-                 files=files, ephemeral=envelope.ephemeral)
+    # files only, never the legacy file_bytes twin: the surface
+    # attaches both fields, so setting both duplicated every
+    # single-file service-toy reply (/dl facebook reel, oz
+    # 2026-12-27 — header said 1 file, message carried two).
+    return Reply(envelope.text, files=files,
+                 ephemeral=envelope.ephemeral)
 
 
 def ctx_to_dict(ctx):
