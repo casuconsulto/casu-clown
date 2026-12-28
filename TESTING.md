@@ -101,3 +101,24 @@ not verified (needs deploy/cutover): live discord post through
 the injected poster (text + voice), vm poller claiming from the
 clown seam (reachability route + secret provisioning), queue
 drain/dual-claim window at flip time.
+
+## 2026-12-28 — tcpbot fidelity pass (help/commands/plug, triggers, ss///)
+
+full suite: 149 passed (`pytest -q test_*.py --ignore=test_dsl.py`,
+gigglebitch-api venv). test_dsl.py script-style: 34 pass, 4 FAIL,
+then crash on missing `_get_cheat_sheet` — identical to the
+2026-12-20 baseline, pre-existing.
+
+new test_help_commands.py (9 tests): bare `:help` primer,
+`:help` exact/dot/space/namespace/keyword/fuzzy, `:commands`
+all + subcommands + standalone + plugin + aliases, plug family
++ `:command` excuse, unknown-verb suggester, `ss///`/`y///`/
+`m//`/`q//`, `:say`, `:url.find/list`, music read formats,
+`:arith.global.clear`. old tests updated where they pinned
+pre-fidelity behavior (trigger patterns/cooldown scope, regice
+wording/no-match, plug shape, help shape). /dl duplicate
+regression in test_registry.py + test_router.py
+(`test_reply_files_never_duplicates`). slash inventory verified
+against the real bot tree: top-level
+{dl,dsl,glitch,library,mu,palette,preset,ransom}, /mu 25
+children, no problems; registry 6 toys, 81 verbs.

@@ -53,11 +53,16 @@ commands under `/mu …`, as `:verb`, or as `mu verb` in public
 channels: markov-chain chatter and "chainsaw", an arithmetic-coding
 toy, excuse/success generators, `fortune`, `cowsay`/`toilet` banner
 rendering, an ascii-art archive browser, karma scores (`name++`),
-url recall, dice (`:roll`), and help/status. public-channel
-messages there also feed passive features — markov/arithmetic
-training on aggregates only (raw message text is never stored),
-karma voting, `s/old/new/` corrections, and opt-out via
-`mu ignore me`.
+url recall and search (`:url.find`), dice (`:roll`), `:say`,
+music read side (`:music.now`, `:music.search`), and the
+tcpbot discovery family: `:commands` lists all commands,
+`:commands <command>` lists subcommands, `:help <command>` is
+the help text, bare `:help` is a quick primer, `:plug` lists
+plugins. public-channel messages there also feed passive
+features — markov/arithmetic training on aggregates only (raw
+message text is never stored), karma voting, `ss/old/new/`
+corrections (`s///` too), `tr///`, `m//` recent-message
+search, and opt-out via `mu ignore me`.
 
 mu can also participate conversationally in a room, but that is
 **off by default** and enabled per room by a mod/admin, with strict

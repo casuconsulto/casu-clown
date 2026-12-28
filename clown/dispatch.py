@@ -17,7 +17,6 @@ store, live training under §6.2 with opt-out enforced in every
 listener. ai participant phase 4; tacitus operator mirror phase 5.
 """
 
-import difflib
 import random
 import re
 import time
@@ -33,6 +32,8 @@ from . import np as np_mod
 from . import toilet as toilet_mod
 from . import ai_participant
 from . import command_table
+from . import helptext
+from . import music as music_mod
 from . import passive
 from . import registry as registry_mod
 from . import unixfun
@@ -260,36 +261,46 @@ class Engine:
             if self.registry is not None else None
         if tcommand is not None:
             if not tcommand.keyword:
-                return self._unknown_verb(ctx, verb)
+                return self._unknown_verb(ctx, verb, args)
             canonical = tcommand.name
         else:
             canonical = ALIASES.get(verb, verb)
             if canonical not in VERBS:
-                return self._unknown_verb(ctx, verb)
+                return self._unknown_verb(ctx, verb, args)
         return self.run_verb(ctx, canonical, args,
                              force_global=verb.startswith("arith.global"))
 
-    def _unknown_verb(self, ctx, verb):
+    def _unknown_verb(self, ctx, verb, args=""):
+        """Help.rb suggest_unknown_command: damerau-levenshtein
+        did-you-mean with signatures, silent when nothing is
+        close. combined subcommand tried first (:ai.session nwe
+        -> ai.session.new shape). keyword-reachable names only:
+        suggesting :glitch would be a lie (slash-only toy)."""
         if not re.fullmatch(r"[a-z][a-z0-9._-]*", verb):
             return None
-        # did-you-mean over keyword-reachable merged names only:
-        # suggesting :glitch would be a lie (slash-only toy)
-        if self.registry is not None:
-            names = self.registry.keyword_names(include_aliases=True)
-        else:
-            names = list(VERBS) + list(ALIASES)
-        close = difflib.get_close_matches(verb, names, n=1, cutoff=0.6)
-        if not close and "." not in verb:
-            return None  # not clearly a clown verb attempt; stay quiet
+        if verb == "command":
+            return None  # literal :command excuse handler owns it
+        entries = self._help_entries(keyword_only=True)
+        names = [e["name"] for e in entries]
+        by_name = {e["name"]: e for e in entries}
+        matches = []
+        rest = (args or "").strip()
+        if rest:
+            combined = f"{verb}.{rest.split()[0].lower()}"
+            if combined not in by_name:
+                matches = helptext.fuzzy_matches(combined, names)
+        if not matches:
+            matches = helptext.fuzzy_matches(verb, names)
+        if not matches:
+            return None
         if not ctx.exempt:
             left = self.store.cooldown_left(
                 f"didyoumean:{ctx.channel_id}", 5)
             if left > 0:
                 return None
-        if close:
-            return Reply(f"unknown verb `:{verb}` — did you mean "
-                         f"`:{close[0]}`? (`:help` lists them)")
-        return Reply(f"unknown verb `:{verb}` — `:help` lists them")
+        sigs = " | ".join(helptext.signature(by_name[m])
+                           for m in matches)
+        return Reply(f"{ctx.user_name}: did you mean: {sigs}")
 
     # -- passive surface (phase 3, §8.3) ------------------------------
     @staticmethod
@@ -314,7 +325,7 @@ class Engine:
             ctx.channel_id, deque(maxlen=30))
         bucket.append({"id": message_id, "author_id": ctx.user_id,
                        "author_name": ctx.user_name,
-                       "text": body[:2000]})
+                       "text": body[:2000], "at": time.time()})
 
     def forget_message(self, channel_id, message_id):
         """delete event removes the message from the cache (§3.3);
@@ -435,7 +446,8 @@ class Engine:
         karma = passive.parse_karma(raw)
         if karma:
             return self._karma(ctx, karma)
-        trigger = passive.match_trigger(raw)
+        # SocialEyes scans the raw message, unstripped
+        trigger = passive.match_trigger(text or "")
         if trigger:
             return self._trigger(ctx, trigger)
         return None
@@ -446,8 +458,9 @@ class Engine:
             if not self._throttle_enabled("triggers"):
                 return None
             cooldown = self._throttle_cooldown("triggers", cooldown)
+            # SocialEyes cooldown is per pattern, bot-wide
             left = self.store.cooldown_left(
-                f"pattern:{name}:{ctx.channel_id}", cooldown)
+                f"pattern:{name}", cooldown)
             if left > 0:
                 return None
         self.store.log_event("trigger",
@@ -508,6 +521,9 @@ class Engine:
         return None
 
     def _regice(self, ctx, regice):
+        """Regices.rb over the 30-message recent cache (irc reads
+        the log db; mu deliberately does not keep one — privacy
+        line, spec §6.4). s/tr/ss/y rewrite, m/q search."""
         kind, first, second, flags = regice
         if not ctx.exempt:
             left = self.store.cooldown_left(
@@ -515,38 +531,74 @@ class Engine:
             if left > 0:
                 return None
         bucket = list(self.recent.get(ctx.channel_id, ()))
-        if not bucket:
-            return None
         newest_first = list(reversed(bucket))
+        if kind == "m":
+            return self._regice_search(ctx, first, flags, newest_first)
         if kind == "s":
             result = passive.substitute_timed(
                 first, second, flags,
                 [entry["text"] for entry in newest_first])
+            if isinstance(result, tuple) and result and \
+                    result[0] in ("error", "timeout"):
+                return Reply(f"{ctx.user_name}: that regex took "
+                             "too long, refused.", ephemeral=True)
             if result is None:
-                return None
-            if result[0] in ("error", "timeout"):
-                reason = ("that regex took too long, refused"
-                          if result[0] == "timeout"
-                          else f"bad regex: {result[1]}")
-                return Reply(f"{ctx.user_name}: {reason}.",
-                             ephemeral=True)
+                return Reply(
+                    f"could not find any messages matching /{first}/")
             index, rewritten = result
             entry = newest_first[index]
         else:
-            entry = rewritten = None
-            for candidate in newest_first:
-                rewritten = passive.apply_transliterate(
-                    first, second, flags, candidate["text"])
-                if rewritten is not None:
-                    entry = candidate
-                    break
-            if entry is None:
-                return None
+            # tr: irc transliterates the most recent message,
+            # changed or not
+            if not newest_first:
+                return Reply("could not find any recent messages "
+                             "to transliterate")
+            entry = newest_first[0]
+            rewritten = passive.apply_transliterate(
+                first, second, flags, entry["text"])
+            if rewritten is None:
+                rewritten = entry["text"]
         self.store.log_event("regice",
                              f"{kind} c={ctx.channel_id}")
-        text = (f"what {entry['author_name']} *meant* to say was: "
-                f"{entry['author_name']} {rewritten}")
+        text = (f"what {entry['author_name']} *meant* to say was:\n"
+                f"<{entry['author_name']}> {rewritten}")
         return Reply(text[:1900])
+
+    def _regice_search(self, ctx, search, flags, newest_first):
+        """m// q//: most recent match, or g = all matches in the
+        recent cache (irc: all history; mu cache is the bound).
+        >2 matches: 2 most recent inline + full list as file
+        (irc pastebin equivalent)."""
+        result = passive.search_timed(
+            search, flags, [e["text"] for e in newest_first])
+        if isinstance(result, tuple):
+            return Reply(f"{ctx.user_name}: that regex took too "
+                         "long, refused.", ephemeral=True)
+        if not result:
+            return Reply(
+                f"can't find any message matching /{search}/")
+        self.store.log_event("regice", f"m c={ctx.channel_id}")
+        matches = [newest_first[i] for i in result]
+        if "g" not in flags:
+            entry = matches[0]
+            return Reply(
+                f"<{entry['author_name']}> {entry['text']}"[:1900])
+        chronological = list(reversed(matches))
+        lines = [
+            "[{}] <{}> {}".format(
+                time.strftime("%Y-%m-%d %H:%M",
+                              time.localtime(e.get("at") or time.time())),
+                e["author_name"], e["text"])
+            for e in chronological]
+        if len(lines) <= 2:
+            return Reply("\n".join(lines)[:1900])
+        recent = lines[-2:]
+        text = "\n".join(recent) + (
+            f"\nfor the rest ({len(lines)} total matches), "
+            "see attached")
+        return Reply(text[:1900],
+                     file_bytes="\n".join(lines).encode(),
+                     file_name="mu-search.txt")
 
     # -- verb runner --------------------------------------------------
     def run_verb(self, ctx, verb, args='', force_global=False,
@@ -877,6 +929,22 @@ class Engine:
                      "lexicon (seed stays). `:arith.clear confirm` within "
                      "60s to do it.")
 
+    def _verb_arith_global_clear(self, ctx, params):
+        scope = "discord:global"
+        now = time.time()
+        pending = self._arith_clear_pending.get(ctx.user_id)
+        if params.get("confirm") == "confirm" and pending \
+                and pending[0] == scope and pending[1] > now:
+            del self._arith_clear_pending[ctx.user_id]
+            cleared = self.store.arith_clear_discord(scope)
+            return Reply(f"{ctx.user_name}: cleared global discord "
+                         f"arith lexicon ({cleared} edges; seed rows "
+                         "untouched)")
+        self._arith_clear_pending[ctx.user_id] = (scope, now + 60)
+        return Reply(f"{ctx.user_name}: that clears the global discord "
+                     "lexicon (seed stays). `:arith.global.clear "
+                     "confirm` within 60s to do it.")
+
     # -- flavor --------------------------------------------------------
     def _verb_excuse(self, ctx, _params):
         return Reply(f"{ctx.user_name}: {self._excuse(ctx, ':excuse')}")
@@ -969,6 +1037,91 @@ class Engine:
                          "public channel)")
         return Reply(f"{row['url']} (seen in <#{row['channel_id']}>, "
                      f"{row['seen_count']}x)")
+
+    def _url_find(self, ctx, params):
+        """URLThief url_find: query substring (case-insensitive)
+        or /regex/[i]; <=5 inline, else first 5 + full list as
+        file (irc pastebin equivalent)."""
+        query = (params.get("query") or "").strip()
+        rows, total = self.store.url_find("", limit=100000)
+        urls = []
+        seen = set()
+        for row in rows:
+            if row["url"] not in seen:
+                seen.add(row["url"])
+                urls.append(row["url"])
+        if query:
+            match = re.fullmatch(r"/(.+)/([iI])?", query)
+            try:
+                if match:
+                    pattern = re.compile(
+                        match.group(1),
+                        re.IGNORECASE if match.group(2) else 0)
+                else:
+                    pattern = re.compile(re.escape(query),
+                                         re.IGNORECASE)
+            except re.error:
+                pattern = re.compile(re.escape(query), re.IGNORECASE)
+            urls = [u for u in urls if pattern.search(u)]
+        if not urls:
+            return Reply(
+                f"{ctx.user_name}: {self._excuse(ctx, ':url.find')} "
+                f"(couldn't find anything matching '{query}')")
+        if len(urls) <= 5:
+            return Reply(
+                f"{ctx.user_name}: {len(urls)} result(s) found for "
+                f"'{query}': " + ", ".join(urls))
+        return Reply(
+            f"{ctx.user_name}: {len(urls)} results found for "
+            f"'{query}'! first 5: " + ", ".join(urls[:5])
+            + "\nfor the rest, see attached",
+            file_bytes="\n".join(urls).encode(),
+            file_name="mu-urls.txt")
+
+    def _verb_url_find(self, ctx, params):
+        return self._url_find(ctx, params)
+
+    def _verb_url_list(self, ctx, params):
+        return self._url_find(ctx, params)
+
+    def _verb_say(self, ctx, params):
+        # Say.rb same-channel echo only; cross-channel :say #chan
+        # is an impersonation surface and stays out of mu.
+        # surface sends with allowed_mentions=none, so mentions
+        # in the text cannot ping.
+        text = (params.get("text") or "").strip()
+        if re.match(r"^#\S+\s", text):
+            return Reply(f"{ctx.user_name}: :say is same-channel "
+                         "only in mu.", ephemeral=True)
+        return Reply(text[:1900])
+
+    # -- music read side (Music.rb; control stays operator) -----
+    def _verb_music(self, ctx, _params):
+        return Reply(music_mod.help_line(ctx.user_name))
+
+    def _verb_music_help(self, ctx, _params):
+        return Reply(music_mod.help_line(ctx.user_name))
+
+    def _verb_music_now(self, ctx, _params):
+        return Reply(music_mod.format_now(music_mod.fetch_now(),
+                                          False))
+
+    def _verb_music_np(self, ctx, _params):
+        return Reply(music_mod.format_now(music_mod.fetch_now(),
+                                          True))
+
+    def _verb_music_search(self, ctx, params):
+        return Reply(music_mod.search_line(
+            (params.get("query") or "").strip()))
+
+    def _verb_music_playlists(self, ctx, _params):
+        return Reply(music_mod.playlists_line())
+
+    def _verb_music_pls(self, ctx, _params):
+        return Reply(music_mod.pls_line())
+
+    def _verb_music_lyrics(self, ctx, _params):
+        return Reply(music_mod.lyrics_line())
 
     def _verb_ignore(self, ctx, _params):
         self.store.set_opt_out(ctx.user_id, True)
@@ -1298,70 +1451,277 @@ class Engine:
                      f"messages captured ({elapsed}s elapsed). send "
                      ":art.done to save.")
 
-    # -- help / plug / status -------------------------------------------
-    def _help_lines(self):
-        """help from the merged registry (lane C), keyword verbs
-        only, in today's exact order/text for core+dl with :roll
-        appended — zero user-visible change beyond the new verb.
-        slash-only toy verbs are reachable via :help <verb>."""
-        if self.registry is None:
-            return command_table.help_lines()
-        legacy_order = {c.name: i for i, c in
-                        enumerate(command_table.COMMANDS)}
-        keyword = [c for c in self.registry.commands() if c.keyword]
-        keyword.sort(key=lambda c: legacy_order.get(
-            c.name, len(legacy_order)))
-        lines = command_table.help_lines()[:3]
-        for tcommand in keyword:
-            command = tcommand.command
-            slash = f" · `{command.slash_usage}`" \
-                if command.slash_path else ""
-            lines.append(f"`{command.usage}`{slash} — {command.desc}")
-        return lines
+    # -- help / commands / plug (Help.rb + PlugTool.rb, oz
+    # 2026-12-28 semantics: :commands all, :commands <cmd>
+    # subcommands, :help <cmd[.sub]> help text, bare :help
+    # "help with what?" + primer) --------------------------------
+    def _help_entries(self, keyword_only=False):
+        """merged verb entries for discovery: registry first
+        (toy verbs included), command-table fallback. aliases
+        ride on their canonical entry, not as separate rows."""
+        entries = []
+        if self.registry is not None:
+            for tcommand in self.registry.commands():
+                if keyword_only and not tcommand.keyword:
+                    continue
+                command = tcommand.command
+                entries.append({
+                    "name": tcommand.name,
+                    "line": f":{command.usage[1:]} - {command.desc}"
+                    if tcommand.keyword else
+                    f"{tcommand.slash_display} - {command.desc}",
+                    "desc": command.desc,
+                    "aliases": list(tcommand.aliases),
+                    "toy": tcommand.toy_id,
+                    "keyword": tcommand.keyword,
+                    "slash": tcommand.slash_display,
+                    "command": command})
+        else:
+            for command in command_table.COMMANDS:
+                entries.append({
+                    "name": command.name,
+                    "line": f":{command.usage[1:]} - {command.desc}",
+                    "desc": command.desc,
+                    "aliases": list(command.aliases),
+                    "toy": "clown-core", "keyword": True,
+                    "slash": ("/mu " + " ".join(command.slash_path)
+                              if command.slash_path else None),
+                    "command": command})
+        for name, line in helptext.PASSIVE_ENTRIES:
+            entries.append({"name": name, "line": line,
+                            "desc": line.split(" - ", 1)[-1],
+                            "aliases": [], "toy": "clown-core",
+                            "keyword": False, "slash": None,
+                            "command": None})
+        return entries
+
+    def _entry_for(self, entries, name):
+        for entry in entries:
+            if entry["name"] == name or name in entry["aliases"]:
+                return entry
+        return None
+
+    def _help_text_for(self, entry, entries):
+        lines = [entry["line"]]
+        command = entry["command"]
+        if entry["slash"]:
+            lines.append(f"slash: `{entry['slash']}`")
+        if entry["aliases"]:
+            lines.append("aliases: " + ", ".join(
+                f":{a}" for a in entry["aliases"]))
+        if command is not None:
+            for param in command.params:
+                bits = [param.name]
+                if param.choices:
+                    bits.append("choices=" + "|".join(param.choices))
+                if param.help:
+                    bits.append(param.help)
+                lines.append("  " + " · ".join(bits))
+        children = helptext.direct_subcommands(
+            [e["name"] for e in entries], entry["name"])
+        if children:
+            lines.append(
+                f"subcommands: {', '.join(children)} | "
+                f"use :help {entry['name']} <subcmd>")
+        return "\n".join(lines)
 
     def _verb_help(self, ctx, params):
-        query = (params.get("verb") or "").strip().lower().lstrip(":")
-        if query:
-            tcommand = self.registry.resolve(query) \
-                if self.registry is not None else None
-            command = tcommand.command if tcommand else \
-                command_table.resolve(query)
-            if command:
-                text = command_table.help_for(command)
-                if tcommand is not None and tcommand.slash_top_level \
-                        and tcommand.slash_display:
-                    text += f"\nslash: `{tcommand.slash_display}`"
-                return Reply(text)
-            names = self.registry.verb_names(include_aliases=True) \
-                if self.registry is not None else \
-                list(VERBS) + list(ALIASES)
-            close = difflib.get_close_matches(
-                query, names, n=3, cutoff=0.5)
-            hint = (" did you mean: " + ", ".join(f":{c}" for c in close)
-                    if close else "")
-            return Reply(f"{ctx.user_name}: no verb `:{query}`.{hint}")
-        text = "\n".join(self._help_lines())
-        if len(text) > 1900:
-            return Reply(text[:1900],
-                         file_bytes=text.encode(), file_name="mu-help.txt")
+        topic = (params.get("verb") or "").strip()
+        if not topic:
+            return Reply(helptext.primer(ctx.user_name))
+        entries = self._help_entries()
+        names = [e["name"] for e in entries]
+        raw_target = topic.lstrip(":")
+        dot_target = re.sub(r"\s+", ".", raw_target).lower()
+        # 1. exact (dot or space form), alias-aware
+        entry = self._entry_for(entries, dot_target) \
+            or self._entry_for(entries, raw_target.lower())
+        if entry is not None:
+            return Reply(self._help_text_for(entry, entries))
+        # 2. namespace / prefix match
+        matched = [e for e in entries
+                   if e["name"] == dot_target
+                   or e["name"].startswith(dot_target + ".")
+                   or e["name"].startswith(dot_target + "-")]
+        # 3. keyword search in names + descriptions
+        if not matched:
+            needle = raw_target.lower()
+            matched = [e for e in entries
+                       if needle in e["name"].lower()
+                       or needle in e["line"].lower()]
+        if not matched:
+            suggestions = helptext.fuzzy_matches(dot_target, names)
+            if not suggestions:
+                return Reply(
+                    f"{ctx.user_name}: no help found for '{topic}'. "
+                    "try :commands to see all commands.")
+            by_name = {e["name"]: e for e in entries}
+            sigs = " | ".join(helptext.signature(by_name[s])
+                               for s in suggestions)
+            return Reply(
+                f"{ctx.user_name}: no help found for '{topic}'. "
+                f"did you mean: {sigs}")
+        if len(matched) == 1:
+            return Reply(self._help_text_for(matched[0], entries))
+        if len(matched) <= 6:
+            return Reply("\n".join(e["line"] for e in matched))
+        listed = ", ".join(f":{e['name']}" for e in matched)
+        return Reply(
+            f"{ctx.user_name}: {len(matched)} commands for "
+            f"'{raw_target}': {listed}\n"
+            "use :help <specific_cmd> for details.")
+
+    def _commands_reply(self, ctx, target):
+        entries = self._help_entries()
+        names = [e["name"] for e in entries]
+        target = (target or "").strip().lstrip(":").lower()
+        target = re.sub(r"\s+", ".", target)
+        if not target:
+            # oz: :commands lists all commands (irc PlugTool
+            # lists top-level only — divergence noted, oz wins).
+            # canonical names, * = has subcommands, slash-only
+            # verbs shown as their slash path.
+            display = []
+            for entry in sorted(entries, key=lambda e: e["name"]):
+                if entry["name"] in helptext.KNOWN_ALIASES:
+                    continue
+                label = f":{entry['name']}" if entry["keyword"] \
+                    or entry["command"] is None \
+                    else entry["slash"]
+                if helptext.direct_subcommands(names, entry["name"]):
+                    label += "*"
+                display.append(label)
+            lines = [f"{ctx.user_name}: commands "
+                     "(* has subcommands):"]
+            lines += ["  " + chunk
+                      for chunk in helptext.chunk_items(display)]
+            lines.append(
+                "send :commands <cmd> (e.g. :commands art) to view "
+                "subcommands, or :help <cmd> for usage.")
+            return Reply("\n".join(lines)[:1900])
+        if target in ("aliases", "alias"):
+            alias_names = sorted(
+                {a for e in entries for a in e["aliases"]})
+            formatted = [a if not a[0].isalnum() else f":{a}"
+                         for a in alias_names]
+            return Reply(
+                f"{ctx.user_name}: legacy command aliases "
+                f"({len(formatted)}): " + " ".join(formatted))
+        # subcommands under target (PlugTool pluginfo step 1,
+        # incl. unambiguous child-branch and toilet special case)
+        matching = [n for n in names
+                    if n.lower().startswith(target + ".")]
+        if not matching and "." not in target:
+            branches = [n for n in names
+                        if f".{target}." in n.lower()]
+            if branches:
+                first = branches[0].lower()
+                idx = first.index(f".{target}.")
+                target = first[:idx + len(target) + 1]
+                matching = [n for n in names
+                            if n.lower().startswith(target + ".")]
+        if target == "toilet":
+            matching += [n for n in names
+                         if n.startswith("unix.toilet.")
+                         or n.startswith("toilet.")]
+        matching = sorted(set(matching))
+        if matching:
+            immediate = {}
+            for name in matching:
+                remainder = name[len(target) + 1:]
+                word = remainder.split(".")[0].lower()
+                has_children = "." in remainder or any(
+                    other.lower().startswith(f"{target}.{word}.")
+                    for other in matching)
+                immediate[word] = immediate.get(word, False) \
+                    or has_children
+            items = [f"{w}*" if immediate[w] else w
+                     for w in sorted(immediate)]
+            lines = [f"{ctx.user_name}: subcommands for :{target}:"]
+            lines += ["  " + chunk
+                      for chunk in helptext.chunk_items(items)]
+            return Reply("\n".join(lines))
+        # standalone command
+        entry = self._entry_for(entries, target)
+        if entry is not None:
+            return Reply(
+                f"{ctx.user_name}: :{target} is a standalone "
+                "command with no subcommands.\n"
+                f"  {entry['line']}")
+        # plugin (toy id or irc plugin name)
+        plugin_entries = self._plugin_entries(entries, target)
+        if plugin_entries is not None:
+            formatted = sorted(f":{e['name']}"
+                               for e in plugin_entries)
+            return Reply(
+                f"{ctx.user_name}: commands registered by plugin "
+                f"{target} ({len(formatted)}): "
+                + " ".join(formatted))
+        return Reply(
+            f"{ctx.user_name}: no command, root, or plugin found "
+            f"matching '{target}'. send :commands for the list.")
+
+    def _plugin_entries(self, entries, target):
+        toy_ids = {e["toy"] for e in entries}
+        if target in toy_ids:
+            return [e for e in entries if e["toy"] == target]
+        roots = helptext.PLUGIN_ROOTS.get(target)
+        if roots is None:
+            return None
+        return [e for e in entries
+                if any(e["name"] == r
+                       or e["name"].startswith(r + ".")
+                       or r in e["aliases"] for r in roots)]
+
+    def _verb_commands(self, ctx, params):
+        return self._commands_reply(ctx, params.get("target"))
+
+    def _verb_plug_commands(self, ctx, params):
+        return self._commands_reply(ctx, params.get("target"))
+
+    def _verb_command(self, ctx, _params):
+        # PlugTool literal :command — deliberately fail, excuse
+        return Reply(f"{ctx.user_name}: {self._excuse(ctx, ':command')}")
+
+    def _plug_list(self, ctx, opt):
+        if self.registry is not None:
+            enabled = sorted(t.id for t in self.registry.toys.values())
+            disabled = sorted(
+                str(source).rsplit("/", 1)[-1].removesuffix(".json")
+                for source, _reason in self.registry.refused)
+        else:
+            enabled, disabled = ["clown-core"], []
+        if opt == "enabled":
+            plugins = enabled
+        elif opt == "disabled":
+            plugins = disabled
+        else:
+            plugins = sorted(set(enabled) | set(disabled))
+        text = f"{len(plugins)} plugins ({opt}): " \
+            + " ".join(plugins)
+        # health marks only when something is not up (discord
+        # adaptation; irc list is bare names)
+        segment = self._toy_plug_segment()
+        if segment and ("✗" in segment or "~" in segment):
+            text += segment
         return Reply(text)
 
     def _verb_plug(self, ctx, _params):
-        markov_stats = self.store.markov_stats()
-        art_count = self.art_db.count() if self.art_db else 0
-        fonts = len(self.toilet.available_fonts())
-        flavor = self.store.flavor_count()
-        return Reply(
-            "mu clown modules: markov ✓ "
-            f"({markov_stats['heads']} heads) · arith ✓ · "
-            f"flavor ✓ (excuses={flavor.get('excuse', 0)} "
-            f"success={flavor.get('success', 0)}) · unixfun ✓ "
-            f"({fonts} fonts) · artism "
-            f"{'✓ (' + str(art_count) + ' pieces)' if art_count else '✗ (archive missing)'}"
-            f" · triggers ✓ · karma ✓ ({self.store.karma_count()} "
-            f"votes) · regices ✓ · urls ✓ ({self.store.url_count()} "
-            "recorded) · " + self.participant.status_line()
-            + self._toy_plug_segment())
+        return self._plug_list(ctx, "all")
+
+    def _verb_plug_list(self, ctx, params):
+        filt = (params.get("filter") or "").strip()
+        if filt == ".enabled":
+            return self._plug_list(ctx, "enabled")
+        if filt == ".disabled":
+            return self._plug_list(ctx, "disabled")
+        return self._plug_list(ctx, "all")
+
+    def _verb_plug_list_enabled(self, ctx, _params):
+        return self._plug_list(ctx, "enabled")
+
+    def _verb_plug_list_disabled(self, ctx, _params):
+        return self._plug_list(ctx, "disabled")
 
     def _toy_plug_segment(self):
         """plug health segments (§5 phase 2): one per registered

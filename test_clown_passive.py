@@ -42,12 +42,16 @@ def resolver_for(mapping):
 
 def test_trigger_table():
     engine = make_engine()
+    # SocialEyes exact patterns: five is /^(5 *|(5 )+)$/ —
+    # "5 5 " fires, "555"/"5 5" do not
     cases = [("h", "h"), ("same", "[✔] Same"), ("hi", "yes helo"),
-             ("the", "the"), ("555", "5"), ("5 5 5", "5"),
+             ("the", "the"), ("5", "5"), ("5 5 ", "5"),
              ("queed squad", "QUEED SQUAD RE%"),
              ("say queed squad now", "QUEED SQUAD RE%"),
              ("re%", "RE% 5 EVR"), ("RE% forever", "RE% 5 EVR")]
     for index, (text, expected) in enumerate(cases):
+        engine.store.db.execute("DELETE FROM cooldowns")
+        engine.store.db.commit()
         reply = engine.handle_passive(
             ctx(channel_id=600 + index), text)
         assert reply and reply.text == expected, (text, reply)
@@ -58,20 +62,21 @@ def test_trigger_table():
     assert reply and reply.text
     # non-triggers stay silent
     for text in ("hello", "same here", "the glitch", "55a",
-                 "good bots", "hmm"):
+                 "555", "5 5", "hmm"):
         assert engine.handle_passive(
             ctx(channel_id=800), text) is None, text
 
 
-def test_trigger_cooldown_per_channel():
+def test_trigger_cooldown_per_pattern_global():
     engine = make_engine()
     assert engine.handle_passive(ctx(channel_id=555), "h").text == "h"
     # same pattern + channel inside 5s: silent
     assert engine.handle_passive(ctx(user_id=2, channel_id=555),
                                  "h") is None
-    # another channel is not muted by this one (§8.3)
+    # SocialEyes cooldown is per pattern bot-wide: another
+    # channel is muted too
     assert engine.handle_passive(ctx(user_id=2, channel_id=556),
-                                 "h").text == "h"
+                                 "h") is None
     # a different pattern in the same channel still fires
     assert engine.handle_passive(ctx(user_id=2, channel_id=555),
                                  "hi").text == "yes helo"
@@ -159,7 +164,7 @@ def test_regice_substitute():
     engine.listen(ctx(user_id=7, name="oz"),
                   "the glitch eats the image", message_id=1)
     reply = engine.handle_passive(ctx(user_id=8), "s/glitch/toilet/")
-    assert reply.text == ("what oz *meant* to say was: oz the "
+    assert reply.text == ("what oz *meant* to say was:\n<oz> the "
                           "toilet eats the image")
     # cooldown: second regice in the channel inside 10s is silent
     assert engine.handle_passive(ctx(user_id=8),
@@ -170,13 +175,15 @@ def test_regice_substitute():
                                   "s/THE (\\w+)/a \\1/gi")
     assert "a glitch eats a image" in reply.text
     engine.store.cooldown_clear("regice:555")
-    # no match anywhere in cache: silent
-    assert engine.handle_passive(ctx(user_id=8),
-                                 "s/zebra/giraffe/") is None
+    # no match anywhere in cache: irc replies could-not-find
+    reply = engine.handle_passive(ctx(user_id=8),
+                                  "s/zebra/giraffe/")
+    assert reply.text == \
+        "could not find any messages matching /zebra/"
     engine.store.cooldown_clear("regice:555")
-    # bad regex: brief refusal, not a crash
+    # bad regex: irc falls back to literal search
     reply = engine.handle_passive(ctx(user_id=8), "s/[/x/")
-    assert "bad regex" in reply.text
+    assert "could not find" in reply.text
     # most recent matching message wins
     engine.listen(ctx(user_id=7, name="oz", channel_id=556),
                   "first cat", message_id=2)
@@ -184,7 +191,7 @@ def test_regice_substitute():
                   "second cat", message_id=3)
     reply = engine.handle_passive(ctx(user_id=8, channel_id=556),
                                   "s/cat/dog/")
-    assert "sab second dog" in reply.text
+    assert "<sab> second dog" in reply.text
 
 
 def test_regice_transliterate_and_cache_forget():
@@ -203,8 +210,9 @@ def test_regice_transliterate_and_cache_forget():
     # delete-forget: the message leaves the cache (§3.3)
     assert engine.forget_message(555, 1)
     engine.store.cooldown_clear("regice:555")
-    assert engine.handle_passive(ctx(user_id=8),
-                                 "s/learns/forgets/") is None
+    reply = engine.handle_passive(ctx(user_id=8),
+                                  "s/learns/forgets/")
+    assert "could not find" in reply.text
     # edit follows into the cache
     engine.listen(ctx(user_id=7, name="oz", channel_id=557),
                   "before edit", message_id=3)
@@ -228,7 +236,8 @@ def test_regice_safety():
     assert passive.parse_regice("s/a/b/") == ("s", "a", "b", "")
     assert passive.parse_regice("s#a#b#gi") == ("s", "a", "b", "gi")
     assert passive.parse_regice("tr/a/b/sc") == ("tr", "a", "b", "sc")
-    assert passive.parse_regice("s/a/b/z") is None
+    # unknown flag letters ignored, irc-style
+    assert passive.parse_regice("s/a/b/z") == ("s", "a", "b", "z")
     assert passive.parse_regice("s/" + "a" * 201 + "/b/") is None
     assert passive.parse_regice("just chatting") is None
     # escaped delimiter inside the pattern
@@ -313,10 +322,10 @@ def test_status_and_plug_phase3():
     assert "triggers/karma/regices live" in reply.text
     assert "urls recorded" in reply.text
     reply = engine.handle_keyword(ctx(user_id=2), ":plug")
-    assert "triggers ✓" in reply.text and "karma ✓" in reply.text
-    assert "phase 3" not in reply.text
+    assert reply.text == "1 plugins (all): clown-core"
     reply = engine.handle_keyword(ctx(user_id=3), ":help")
-    assert "name++" in reply.text and "s/old/new/" in reply.text
+    assert reply.text.startswith("help with what?")
+    assert "name++" in reply.text and "ss///" in reply.text
 
 
 if __name__ == "__main__":

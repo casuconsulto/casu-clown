@@ -1131,3 +1131,69 @@ repo(s), spec updated in the same turn when reality disagrees:
    right volume, or quieter?
 9. chainsaw gate: member + 5min cooldown (§8.1), or mod-only
     given it trains the corpus from arbitrary urls?
+## 15. fidelity pass 2026-12-28 (oz)
+
+oz: mu should support all of the irc triggers and reproduce them
+accurately; `:commands` lists all commands, `:commands <command>`
+lists subcommands under it, `:help <command>` /
+`:help <command.subcommand>` is the help text, bare `:help` is
+"help with what?" plus a quick primer. where irc code diverges
+from that intent (Help.rb bare `:help` lists categories; PlugTool
+bare `:commands` lists top-level only), mu follows oz; tcpbot irc
+code unchanged in this pass.
+
+landed in mu:
+
+- help/commands/plug family: bare `:help` primer; `:help` exact
+  (dot or space) + children, namespace prefix, keyword search in
+  names/descriptions, damerau-levenshtein did-you-mean
+  (length-scaled, best distance only); `:commands` all canonical
+  commands (`*` = has subcommands, slash-only shown as slash
+  path), `:commands <cmd>` immediate subcommands, standalone,
+  plugin (toy id or irc plugin name), `aliases`; `:plug`,
+  `:plugs`, `:plug.list [.enabled|.disabled]`,
+  `:plug.list.enabled|.disabled`, `:plug.commands [x]` (plugins
+  = toys; health marks appended only when a toy is not up);
+  literal `:command` → excuse; unknown `:verb` suggester with
+  signatures, silent when nothing is close. new verbs are
+  keyword-only (no slash_path): `/mu` is at discord's 25-child
+  cap, inventory unchanged.
+- SocialEyes exact: patterns/order/responses as irc (five is
+  `^(5 *|(5 )+)$`, good/bad bot unanchored substrings), raw
+  unstripped message, 5s cooldown per pattern bot-wide.
+- Regices: `ss///` discord-friendly alias for `s///` (discord
+  client eats s//-starting messages; plain `s///` still works),
+  `y///` = `tr///`, `m//` + `q//` search over the 30-message
+  recent cache only (irc searches full log history; mu keeps no
+  log — privacy bound stands), `g` = all cache matches, >2 =
+  2 most recent + file attachment (pastebin equivalent).
+  no-match replies and "what <user> *meant* to say was:\n<user>
+  <rewritten>" wording as irc; bad regex falls back to literal
+  search; unknown flag letters ignored; `tr` transliterates the
+  most recent message. 10s/channel regice cooldown kept.
+- `:say <text>` same-channel echo, member-gated; cross-channel
+  `:say #chan` not ported (impersonation surface).
+- `:url.find` / `:url.list [query|/regex/[i]]`: ≤5 inline, else
+  first 5 + file; miss → excuse. url recording stays
+  http/https-only, deduped, public/opt-out gated (§7.3).
+- `:art.rand` alias; `:arith.global.clear` mod + confirm
+  (discord global rows only, seed untouched). arith backtrain
+  not ported (no log to backtrain from; operator-shaped).
+- music read side: `:music`, `:music.help`, `:music.now`,
+  `:music.np`, `:music.search <q>`, `:music.playlists`,
+  `:music.pls` / `:music.radio`, `:music.lyrics[.status]` over
+  the public player api, Music.rb formats. control (acl 50),
+  pond mutations, `:yt.*` / `:music.pond.*` (pond machine token
+  not provisioned for mu), and `:art.img` (ImgAnsi core port)
+  not in mu yet — named gaps, not silent absences. `:np` /
+  `:np.link` kept as mu twins though irc retired them.
+- `/dl` duplicate attachment fixed: envelope replies no longer
+  fill both `files` and legacy `file_bytes`, and the surface
+  attaches `file_bytes` only when `files` is empty.
+
+deliberately not mirrored, unchanged: RawDog, RawCmd, DynPlug,
+CodeView, Pastebin, BotTools (shell/eval/hot-load/lifecycle).
+operator lane stays tacitus: ACL, Throttle writes, Reminder,
+Ollama/ai sessions, Loggr, music control. URLInfo titles not
+ported (discord embeds cover it). FuckMyLife is dead upstream
+(commented out), correctly absent.

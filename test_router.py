@@ -88,16 +88,14 @@ def test_roll_guild_gate_and_cooldown():
 
 def test_help_autocomplete_didyoumean_merged():
     eng = make_engine()
+    # bare :help = "help with what?" + primer (oz 2026-12-28)
     reply = eng.handle_keyword(ctx(1), ":help")
-    full = reply.file_bytes.decode() if reply.file_bytes else reply.text
-    old = "\n".join(command_table.help_lines())
-    # zero visible change beyond the one deliberate addition
-    assert [l for l in full.splitlines()
-            if l not in old.splitlines()] == [
-        "`:roll [sides]` — roll a die: :roll [sides] "
-        "(default d6, d2 flips a coin)"]
-    assert [l for l in old.splitlines()
-            if l not in full.splitlines()] == []
+    assert reply.text.startswith("help with what?")
+    assert ":commands" in reply.text
+    # :commands lists all commands incl. toy verbs
+    listing = eng.handle_keyword(ctx(11), ":commands").text
+    assert ":roll" in listing and ":markov*" in listing
+    assert "/glitch" in listing
     assert ":roll" in eng.handle_keyword(ctx(2), ":help roll").text
     # :help <verb> works for slash-only toy verbs (merged registry)
     glitch_help = eng.handle_keyword(ctx(3), ":help glitch").text
@@ -111,7 +109,7 @@ def test_help_autocomplete_didyoumean_merged():
     assert "did you mean" in reply.text and ":roll" in reply.text
     # slash-only toys do not become keyword verbs
     reply = eng.handle_keyword(ctx(5, channel_id=78), ":ransom hi")
-    assert reply is None or "unknown verb" in reply.text
+    assert reply is None or "did you mean" in reply.text
 
 
 def test_dl_service_invoke_no_in_process_handler():
@@ -447,6 +445,22 @@ def test_slash_inventory_via_surface_helper():
         FakeTree(top[:-1], 25))
     assert discord_surface.slash_inventory_problems(
         FakeTree(top, 24))
+
+
+def test_reply_files_never_duplicates():
+    # oz 2026-12-27: /dl single file attached twice — reply
+    # carried both files=[...] and legacy file_bytes.
+    from clown import discord_surface
+    both = Reply("dl", file_bytes=b"vid", file_name="a.mp4",
+                 files=[("a.mp4", b"vid")])
+    assert [f.filename for f in
+            discord_surface._reply_files(both)] == ["a.mp4"]
+    legacy = Reply("art", file_bytes=b"png", file_name="a.png")
+    assert [f.filename for f in
+            discord_surface._reply_files(legacy)] == ["a.png"]
+    multi = Reply("dl", files=[("a.mp4", b"1"), ("b.mp4", b"2")])
+    assert [f.filename for f in
+            discord_surface._reply_files(multi)] == ["a.mp4", "b.mp4"]
 
 
 if __name__ == "__main__":

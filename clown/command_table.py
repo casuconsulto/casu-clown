@@ -105,6 +105,10 @@ COMMANDS = [
     Command("arith.clear", "clear this channel's discord lexicon (mod)",
             params=(_p("confirm", type="choice", choices=("confirm",)),),
             gate="mod", cooldown_user=0),
+    Command("arith.global.clear",
+            "clear the global discord lexicon (mod)",
+            params=(_p("confirm", type="choice", choices=("confirm",)),),
+            gate="mod", cooldown_user=0),
     Command("excuse", "a random excuse", slash_path=("excuse",)),
     Command("success", "a random success phrase", slash_path=("success",)),
     Command("excuse.add", "add an excuse",
@@ -155,7 +159,7 @@ COMMANDS = [
             params=(_p("name", rest=True, autocomplete="art",
                        help="piece name (default: random)"),
                     FORMAT_PARAM),
-            aliases=("art.play", "art.random"),
+            aliases=("art.play", "art.random", "art.rand"),
             cooldown_user=30, cooldown_channel=20,
             slash_path=("art", "play")),
     Command("art.search", "search art names",
@@ -188,13 +192,57 @@ COMMANDS = [
             params=(_p("user", type="user", rest=True,
                        help="whose score"),),
             cooldown_user=10, slash_path=("score",)),
-    Command("url", "a random recorded url", aliases=("url.rand",),
+    Command("url", "spit out a random url from the url db "
+            "(or view subcommands)", aliases=("url.rand",),
             cooldown_user=15, slash_path=("url",)),
-    Command("help", "this list, or one verb",
-            params=(_p("verb", autocomplete="verb", help="one verb"),),
-            aliases=("commands",), cooldown_user=15, slash_path=("help",)),
-    Command("plug", "mu's clown modules + state", cooldown_user=15,
+    Command("url.find", "search through url list to find matching urls",
+            params=(_p("query", rest=True,
+                       help="query or /regex/"),),
+            cooldown_user=15),
+    Command("url.list", "list/search through stored urls",
+            params=(_p("query", rest=True,
+                       help="query or /regex/"),),
+            cooldown_user=15),
+    # help/commands/plug family (oz 2026-12-28, tcpbot Help.rb +
+    # PlugTool.rb semantics): :commands lists all commands,
+    # :commands <cmd> lists subcommands under it, :help <cmd> /
+    # :help <cmd.sub> is that command's help text, bare :help is
+    # "help with what?" + a quick primer. keyword-only additions
+    # (no slash_path): /mu is at discord's 25-child cap.
+    Command("help", "show help for <cmd>, drill into subcommands, "
+            "or list categories",
+            params=(_p("verb", rest=True, autocomplete="verb",
+                       help="command, command subcommand, or topic"),),
+            cooldown_user=15, slash_path=("help",)),
+    Command("commands", "produce top-level commands, subcommands "
+            "for <cmd>, or commands for <plugin>",
+            params=(_p("target", rest=True,
+                       help="command, plugin, or aliases"),),
+            cooldown_user=15),
+    Command("command", "deliberately fail with an excuse",
+            params=(_p("rest", rest=True, help="anything"),),
+            cooldown_user=15),
+    Command("plug", "produce list of plugins available",
+            aliases=("plugs",), cooldown_user=15,
             slash_path=("plug",)),
+    Command("plug.list", "list plugins (optional filter)",
+            params=(_p("filter", rest=True,
+                       help=".enabled or .disabled"),),
+            cooldown_user=15),
+    Command("plug.list.enabled",
+            "list currently loaded and enabled plugins",
+            cooldown_user=15),
+    Command("plug.list.disabled", "list currently disabled plugins",
+            cooldown_user=15),
+    Command("plug.commands", "produce subcommands for <cmd> or "
+            "commands for <plugin>",
+            params=(_p("target", rest=True,
+                       help="command or plugin"),),
+            cooldown_user=15),
+    Command("say", "say :shyt bro!",
+            params=(_p("text", required=True, rest=True,
+                       help="text to speak"),),
+            gate="member", cooldown_user=10),
     Command("status", "corpus split, gate, opt-out state",
             cooldown_user=30, slash_path=("status",)),
     Command("ignore", "stop training on your public messages",
@@ -222,6 +270,25 @@ COMMANDS = [
     Command("np", "now playing, silent when idle", cooldown_user=5),
     Command("np.link", "now playing + listen link, silent when idle",
             cooldown_user=5),
+    # music read side (tcpbot Music.rb; control is acl-50 operator
+    # lane and stays out of mu). keyword-only, /mu cap.
+    Command("music", "la.playa control + lyrics; :help music lists "
+            "subcommands", cooldown_user=5),
+    Command("music.help", "list music subcommands", cooldown_user=5),
+    Command("music.now", "now playing with position/queue state",
+            cooldown_user=5),
+    Command("music.np", "now playing with listen link",
+            cooldown_user=5),
+    Command("music.search", "search library, numbered results",
+            params=(_p("query", required=True, rest=True,
+                       help="search query"),),
+            cooldown_user=10),
+    Command("music.playlists", "list playlists with track counts",
+            cooldown_user=10),
+    Command("music.pls", "radio pls (stream mode: follows oz)",
+            aliases=("music.radio",), cooldown_user=5),
+    Command("music.lyrics", "lyrics engine status",
+            aliases=("music.lyrics.status",), cooldown_user=5),
     # ai participant (phase 4, §10): per-room opt-in, off default.
     # mutating states are mod-gated in the handler (status is not).
     Command("ai", "ai participant in this room: on|off|status|kill",
@@ -415,8 +482,8 @@ def help_lines():
              "passive, in public channels: `h` `same` `hi` "
              "`the` all-5s `good bot` `bad bot` `queed squad` "
              "`re%`, `name++` / `name--` karma, "
-             "`s/old/new/` + `tr/a/b/` rewrites of recent "
-             "messages, urls recorded for `:url`.",
+             "`ss/old/new/` (s/// too) + `tr/a/b/` rewrites of "
+             "recent messages, urls recorded for `:url`.",
              "`mu ignore me` opts out of training + url "
              "recording."]
     for command in COMMANDS:

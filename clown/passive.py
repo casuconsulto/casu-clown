@@ -17,28 +17,31 @@ import sys
 # (name, pattern, response-kind, cooldown_s per channel)
 # response-kind: literal text, or "success"/"excuse" flavor draw,
 # or "five" for the 5ive banner.
+# exact SocialEyes.rb table/order/patterns (oz 2026-12-28
+# fidelity pass): five is /^(5 *|(5 )+)$/ ("55" does not fire,
+# "5 5 " does), good/bad bot are unanchored substrings, cooldown
+# 5s per pattern (dispatch keys it globally, irc-style).
 TRIGGERS = (
     ("h", re.compile(r"^h$", re.I), "h", 5),
     ("same", re.compile(r"^same\s*$", re.I), "[✔] Same", 5),
     ("hi", re.compile(r"^hi$", re.I), "yes helo", 5),
     ("the", re.compile(r"^the$", re.I), "the", 5),
-    ("five", re.compile(r"^5[\s5]*$"), "five", 30),
-    ("goodbot", re.compile(r"\bgood bot\b", re.I), "success", 5),
-    ("badbot", re.compile(r"\bbad bot\b", re.I), "excuse", 5),
+    ("five", re.compile(r"^(5 *|(5 )+)$"), "five", 5),
+    ("goodbot", re.compile(r"good bot", re.I), "success", 5),
+    ("badbot", re.compile(r"bad bot", re.I), "excuse", 5),
     ("queed", re.compile(r"queed squad", re.I), "QUEED SQUAD RE%", 5),
     ("re", re.compile(r"re%", re.I), "RE% 5 EVR", 5),
 )
 
 
 def match_trigger(text):
-    """(name, response-kind, cooldown_s) or None. the exact-match
-    triggers see the stripped message; substring triggers see it
-    whole, tcpbot-style."""
+    """(name, response-kind, cooldown_s) or None. patterns see
+    the raw message exactly as SocialEyes scan does — anchored
+    patterns are anchored to the whole message, trailing space
+    and all (five: "5 5 " fires, "5 5" does not)."""
     raw = text or ""
-    stripped = raw.strip()
     for name, pattern, response, cooldown in TRIGGERS:
-        target = stripped if pattern.pattern.startswith("^") else raw
-        if pattern.search(target):
+        if pattern.search(raw):
             return name, response, cooldown
     return None
 
@@ -173,33 +176,53 @@ def _split_delimited(body, delimiter):
 
 def parse_regice(text):
     """('s', search, replace, flags) | ('tr', frm, to, flags) |
-    None. delimiters / # |, flags gimx for s, sc for tr (§8.3
-    table says [gi]/[sc]; tcpbot's gimx accepted too)."""
+    ('m', search, '', flags) | None. Regices.rb surface: s///,
+    tr/// + y/// alias, m// + q// log search. delimiters / # |
+    (irc is / only; # and | are a mu superset). flags are
+    permissive like irc: unknown letters are ignored, known ones
+    (s: gimx, tr: sc, m: gimx) take effect."""
     raw = (text or "").strip()
     if len(raw) < 4 or "\n" in raw:
         return None
     kind = None
     rest = ""
-    if raw.startswith("s") and raw[1] in "/#|":
+    if raw.startswith("ss") and len(raw) > 2 and raw[2] in "/#|":
+        # discord-friendly alias (oz 2026-12-28): the discord
+        # client eats/conflicts with s//-starting messages, so
+        # ss/old/new/ is the same regice. plain s/// still works.
+        kind, rest = "s", raw[3:]
+        delimiter = raw[2]
+    elif raw.startswith("s") and raw[1] in "/#|":
         kind, rest = "s", raw[2:]
         delimiter = raw[1]
     elif raw.startswith("tr") and len(raw) > 3 and raw[2] in "/#|":
         kind, rest = "tr", raw[3:]
         delimiter = raw[2]
+    elif raw[0] in "y" and raw[1] in "/#|":
+        kind, rest = "tr", raw[2:]
+        delimiter = raw[1]
+    elif raw[0] in "mq" and raw[1] in "/#|":
+        kind, rest = "m", raw[2:]
+        delimiter = raw[1]
     else:
         return None
     parts = _split_delimited(rest, delimiter)
-    if len(parts) != 3:
-        return None
-    first, second, flags = parts
+    if kind == "m":
+        if len(parts) != 2:
+            return None
+        first, flags = parts
+        second = ""
+    else:
+        if len(parts) != 3:
+            return None
+        first, second, flags = parts
     if not first or len(first) > MAX_PATTERN_LEN:
         return None
     if len(second) > MAX_REPLACEMENT_LEN:
         return None
-    allowed = "gimx" if kind == "s" else "sc"
-    if any(flag not in allowed for flag in flags):
+    if not flags.isalpha() and flags:
         return None
-    return kind, first, second, flags
+    return kind, first, second, flags.lower()
 
 
 def _expand_replacement(template, match):
@@ -248,8 +271,10 @@ def apply_substitute(search, replace, flags, text):
         options |= re.VERBOSE
     try:
         pattern = re.compile(search, options)
-    except re.error as exc:
-        raise ValueError(str(exc)) from exc
+    except re.error:
+        # Regices.rb: bad regex falls back to literal search,
+        # it does not error at the user.
+        pattern = re.compile(re.escape(search), options)
     if not pattern.search(text):
         return None
     count = 0 if "g" in flags else 1
@@ -285,10 +310,51 @@ def substitute_timed(search, replace, flags, texts,
     return result["index"], result["rewritten"]
 
 
+def _compile(search, flags):
+    options = 0
+    if "i" in flags:
+        options |= re.IGNORECASE
+    if "m" in flags:
+        options |= re.MULTILINE
+    if "x" in flags:
+        options |= re.VERBOSE
+    try:
+        return re.compile(search, options)
+    except re.error:
+        return re.compile(re.escape(search), options)
+
+
+def search_timed(search, flags, texts, timeout=REGEX_TIMEOUT_S):
+    """m// q// log search over `texts` (newest-first): matching
+    indices, same subprocess timeout guard as substitute_timed.
+    returns [index, ...] | ('timeout', None) | ('error', msg)."""
+    payload = json.dumps({"mode": "search", "search": search,
+                          "flags": flags, "texts": texts})
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "clown.passive"],
+            input=payload, capture_output=True, text=True,
+            timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "timeout", None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return "error", "regex worker failed"
+    result = json.loads(proc.stdout)
+    if result.get("error"):
+        return "error", result["error"]
+    return result.get("indices") or []
+
+
 def _worker():
     """subprocess entry: json in, json out. never imported by the
     bot's event loop path except through substitute_timed."""
     payload = json.loads(sys.stdin.read())
+    if payload.get("mode") == "search":
+        pattern = _compile(payload["search"], payload["flags"])
+        print(json.dumps({"indices": [
+            i for i, text in enumerate(payload["texts"])
+            if pattern.search(text)]}))
+        return
     for index, text in enumerate(payload["texts"]):
         try:
             rewritten = apply_substitute(

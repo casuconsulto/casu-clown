@@ -222,7 +222,7 @@ def test_help_plug_score_url():
     reply = engine.handle_keyword(ctx(), ":help markov")
     assert ":markov" in reply.text
     reply = engine.handle_keyword(ctx(user_id=2), ":plug")
-    assert "markov ✓" in reply.text and "triggers ✓" in reply.text
+    assert reply.text == "1 plugins (all): clown-core"
     reply = engine.handle_keyword(ctx(user_id=3), ":score")
     assert "score 0" in reply.text
     reply = engine.handle_keyword(ctx(user_id=4), ":url")
