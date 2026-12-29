@@ -131,3 +131,9 @@ see `TESTING.md` for what each test file covers and past results.
 ## license
 
 WTFPL — see `LICENSE`.
+
+## glossary
+
+| term | meaning |
+|---|---|
+| casuconsulto | the org that owns these projects (and its domain) |
